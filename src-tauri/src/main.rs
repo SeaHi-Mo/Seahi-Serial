@@ -3210,15 +3210,16 @@ struct PortInfo {
     product_name: String,
 }
 
-/// Windows 下通过 SetupAPI 一次性遍历所有串口设备，返回 COM 口名 → (FriendlyName, ProductName) 的映射表。
+/// Windows 下通过 SetupAPI 一次性遍历所有串口设备，返回 COM 口名 → (FriendlyName, ProductName, InstanceId) 的映射表。
 /// FriendlyName 来自 SPDRP_FRIENDLYNAME（如 "USB 串行设备 (COM28)"）。
 /// ProductName 来自 DEVPKEY_Device_BusReportedDeviceDesc（USB iProduct 字符串，如 "FlashKey"）。
+/// InstanceId 来自 SetupDiGetDeviceInstanceIdW（usbipd state 里的 InstanceId 同源，用来拿回真实 COM 口）。
 #[cfg(windows)]
-fn build_friendly_name_map() -> HashMap<String, (String, String)> {
+fn build_friendly_name_map() -> HashMap<String, (String, String, String)> {
     use std::ptr;
     use winapi::shared::guiddef::GUID;
     use winapi::um::setupapi::{
-        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW,
         SetupDiGetDeviceRegistryPropertyW,
         HDEVINFO, SPDRP_FRIENDLYNAME, SP_DEVINFO_DATA,
         DIGCF_PRESENT,
@@ -3254,6 +3255,7 @@ fn build_friendly_name_map() -> HashMap<String, (String, String)> {
 
             let mut friendly_name = String::new();
             let product_name = String::new();
+            let mut instance_id = String::new();
 
             // 读取 FriendlyName
             {
@@ -3277,11 +3279,26 @@ fn build_friendly_name_map() -> HashMap<String, (String, String)> {
                 }
             }
 
+            // InstanceId：usbipd 5.3 的 Description 里 COM 后缀可能过期（例如 CH343 实际 COM16
+            // 却显示 COM9）；用 InstanceId 对照 Windows 当前端口表拿回真实 COM 口。
+            {
+                let mut buf: Vec<u16> = vec![0; 512];
+                let mut required: u32 = 0;
+                let ok = SetupDiGetDeviceInstanceIdW(
+                    h_dev_info, &mut dev_info_data,
+                    buf.as_mut_ptr(), buf.len() as u32, &mut required,
+                );
+                if ok != 0 {
+                    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                    instance_id = String::from_utf16_lossy(&buf[..len]).to_uppercase();
+                }
+            }
+
             if let Some(com_start) = friendly_name.find("COM") {
                 let rest = &friendly_name[com_start..];
                 let com_end = rest.find(|c: char| !c.is_alphanumeric()).unwrap_or(rest.len());
                 let com_port = rest[..com_end].to_string();
-                map.insert(com_port, (friendly_name, product_name));
+                map.insert(com_port, (friendly_name, product_name, instance_id.clone()));
             }
         }
 
@@ -3289,6 +3306,69 @@ fn build_friendly_name_map() -> HashMap<String, (String, String)> {
     }
 
     map
+}
+
+/// InstanceId（大写）→ COM 口。usbipd 5.3 的 Description 里 COM 后缀可能过期（实机 CH343
+/// 实际 COM16，usbipd list 却写 COM9）；用 Device Manager 的当前端口映射纠正它。
+#[cfg(windows)]
+fn build_instance_to_com_map() -> HashMap<String, String> {
+    build_friendly_name_map()
+        .into_iter()
+        .filter_map(|(com, (_, _, instance))| {
+            if instance.is_empty() { None } else { Some((instance, com)) }
+        })
+        .collect()
+}
+
+/// usbipd 5.3 新增 `usbipd state`（JSON），带 BusId → InstanceId 对照。
+/// 旧版没有这个子命令 → 返回空表（调用方保留 `usbipd list` 里解析出的 COM 后缀）。
+fn usbipd_state_busid_instances() -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let out_cmd = match run_output_timeout_checked(hidden_command("usbipd").args(["state"]), 3000) {
+        Ok(o) => o,
+        Err(_) => return out,
+    };
+    if !out_cmd.status.success() {
+        return out;
+    }
+    let value: serde_json::Value = match serde_json::from_slice(&out_cmd.stdout) {
+        Ok(v) => v,
+        Err(_) => return out,
+    };
+    let Some(rows) = value.get("Devices").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for row in rows {
+        let busid = row.get("BusId").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let instance = row.get("InstanceId").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if !busid.is_empty() && !instance.is_empty() {
+            out.insert(busid.to_string(), instance.to_uppercase());
+        }
+    }
+    out
+}
+
+/// 只取 `usbipd list` 的 Connected 段（5.3+ 的 Persisted 段是历史 GUID 行，不能当设备/COM 匹配源）。
+/// 旧版输出没有分段标题 → 原样保留全部行，行为不变。
+fn usbipd_connected_lines(list: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut persisted = false;
+    for line in list.lines() {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("Persisted:") {
+            persisted = true;
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("Connected:") {
+            persisted = false;
+            continue;
+        }
+        if persisted || trimmed.is_empty() {
+            continue;
+        }
+        out.push(line);
+    }
+    out
 }
 
 /// 读注册表 `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM`：系统认可的**所有** COM 口都在这里，
@@ -3378,10 +3458,13 @@ fn list_serialcomm_ports() -> Vec<String> {
 
 /// 从友好名映射里取走某个端口（大小写不敏感：注册表与设备属性的大小写不一定一致）
 #[cfg(windows)]
-fn take_friendly(map: &mut HashMap<String, (String, String)>, port: &str) -> (String, String) {
+fn take_friendly(map: &mut HashMap<String, (String, String, String)>, port: &str) -> (String, String) {
     let key = map.keys().find(|k| k.eq_ignore_ascii_case(port)).cloned();
     match key {
-        Some(k) => map.remove(&k).unwrap_or_default(),
+        Some(k) => {
+            let (friendly, product, _instance) = map.remove(&k).unwrap_or_default();
+            (friendly, product)
+        }
         None => (String::new(), String::new()),
     }
 }
@@ -3416,7 +3499,7 @@ fn enumerate_ports() -> Vec<PortInfo> {
     }
 
     // 2) SetupAPI 里有、注册表没报的（个别驱动只建了设备节点）——补上，双保险
-    for (name, (friendly, product)) in map.into_iter() {
+    for (name, (friendly, product, _instance)) in map.into_iter() {
         if out.iter().any(|p| p.port_name.eq_ignore_ascii_case(&name)) {
             continue;
         }
@@ -4117,7 +4200,7 @@ fn list_wsl_devices_blocking() -> Result<Vec<serde_json::Value>, String> {
     let mut devices: Vec<serde_json::Value> = Vec::new();
 
     if !list_str.is_empty() {
-            for line in list_str.lines() {
+            for line in usbipd_connected_lines(&list_str) {
                 let parts: Vec<&str> = line.split_whitespace().collect();
                 if parts.len() >= 3 && parts[0].contains('-') {
                     let busid = parts[0].to_string();
@@ -4191,6 +4274,22 @@ fn list_wsl_devices_blocking() -> Result<Vec<serde_json::Value>, String> {
                     }));
                 }
             }
+    }
+
+    // usbipd 5.3 的 Description 里 COM 后缀可能过期/撞号（实机 CH343 实际 COM16，list 却写
+    // COM9，与另一台「USB 串行设备」同号）。用 InstanceId 对照 Windows 当前端口表改回真实
+    // COM 口：界面显示、停掉旧监控、自动映射都靠这个 port；映射本身已经改用 busid 寻址。
+    let instance_to_com = build_instance_to_com_map();
+    if !instance_to_com.is_empty() {
+        let busid_to_instance = usbipd_state_busid_instances();
+        for d in devices.iter_mut() {
+            let Some(busid) = d.get("busid").and_then(|v| v.as_str()) else { continue };
+            let Some(instance) = busid_to_instance.get(busid) else { continue };
+            if let Some(com) = instance_to_com.get(instance) {
+                d["port"] = serde_json::Value::String(com.clone());
+                d["hasCom"] = serde_json::Value::Bool(true);
+            }
+        }
     }
 
     // 为已映射设备解析 WSL 侧设备路径与序列号（按 sysfs 的 idVendor:idProduct 匹配 VID:PID）
@@ -5348,15 +5447,8 @@ async fn attach_port_to_wsl(port_name: String, distro: Option<String>, authorize
 }
 
 fn attach_port_to_wsl_blocking(port_name: String, distro: Option<String>, authorized: bool) -> Result<MapWslOutcome, String> {
-    // 目标 WSL 发行版：多发行版时 usbipd 默认附加到默认发行版，需显式指定（#19）
-    let distro_args: Vec<String> = match distro.as_deref().map(str::trim) {
-        Some(d) if !d.is_empty() => vec!["--distribution".to_string(), d.to_string()],
-        _ => vec![],
-    };
-    let distro_ps: String = match distro.as_deref().map(str::trim) {
-        Some(d) if !d.is_empty() => format!("--distribution '{}'", d.replace('\'', "''")),
-        _ => String::new(),
-    };
+    // 旧版 usbipd 用 `--distribution` 选发行版；5.3 已改成 `--wsl <distro>` 的写法。
+    let legacy_distribution_flag = usbipd_attach_help_has_distribution_flag();
     // 0. 检查是否有正在运行的 WSL 发行版（带超时）
     let wsl_check = run_output_timeout(hidden_command("wsl").args(["--list", "--running"]), 5000);
     match wsl_check {
@@ -5400,15 +5492,18 @@ fn attach_port_to_wsl_blocking(port_name: String, distro: Option<String>, author
     // 2. 找到目标行：如果传入的是 busid 格式则按 busid 匹配，否则按 COM 口名匹配
     let is_busid = is_valid_busid(&port_name);
 
+    // ⚠️ 只能从 Connected 段找：5.3 的 Persisted 段每行是 "GUID  DEVICE"，
+    // GUID 里也带 '-'、历史设备名里也有 "(COM14)"，拿整份 list 做 COM 匹配会先命中它。
+    let connected_lines = usbipd_connected_lines(&list_str);
     let target_line = if is_busid {
-        list_str.lines()
+        connected_lines.iter().copied()
             .find(|line| {
                 let parts: Vec<&str> = line.split_whitespace().collect();
                 parts.first().map(|s| *s == port_name).unwrap_or(false)
             })
             .ok_or_else(|| format!("在 usbipd 设备列表中未找到 busid {}", port_name))?
     } else {
-        list_str.lines()
+        connected_lines.iter().copied()
             .find(|line| line.to_uppercase().contains(&port_name.to_uppercase()))
             .ok_or_else(|| format!("在 usbipd 设备列表中未找到 {}，请确认设备已连接", port_name))?
     };
@@ -5448,10 +5543,8 @@ fn attach_port_to_wsl_blocking(port_name: String, distro: Option<String>, author
     // 4. 如果已绑定，尝试直接 attach（无需管理员权限）
     if already_bound {
         dbg_log(&format!("Device {} already bound, trying direct attach", busid));
-        let output = hidden_command("usbipd")
-            .args(["attach", "--wsl", "--busid", &busid])
-            .args(&distro_args)
-            .output();
+        let attach_args = usbipd_attach_args(&busid, distro.as_deref(), legacy_distribution_flag);
+        let output = hidden_command("usbipd").args(&attach_args).output();
 
         match output {
             Ok(out) if out.status.success() => {
@@ -5503,13 +5596,19 @@ fn attach_port_to_wsl_blocking(port_name: String, distro: Option<String>, author
         temp_rand_suffix()
     ));
     let tmp_result_str = tmp_result.to_str().unwrap_or("C:\\Temp\\usbipd_result.txt");
+    let attach_args = usbipd_attach_args(&busid, distro.as_deref(), legacy_distribution_flag);
+    let attach_args_ps = attach_args
+        .iter()
+        .map(|a| format!("'{}'", a.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(" ");
 
     let ps_script = if already_bound {
         // 已绑定但直接attach失败，用管理员权限attach
         dbg_log(&format!("Using admin to attach {}", busid));
         format!(
             "try {{ \
-               $out = & usbipd.exe attach --wsl --busid {busid} {distro} 2>&1 | Out-String; \
+               $out = & usbipd.exe {attach_args_ps} 2>&1 | Out-String; \
                $out | Out-File -FilePath '{result}' -Encoding UTF8; \
                if ($LASTEXITCODE -ne 0) {{ 'attach失败，退出码: ' + $LASTEXITCODE | Out-File -FilePath '{result}' -Encoding UTF8 -Append; exit 1 }}; \
                '操作成功' | Out-File -FilePath '{result}' -Encoding UTF8 -Append \
@@ -5517,8 +5616,7 @@ fn attach_port_to_wsl_blocking(port_name: String, distro: Option<String>, author
                '异常: ' + $_.Exception.Message | Out-File -FilePath '{result}' -Encoding UTF8; \
                exit 1 \
              }}",
-            busid = busid,
-            distro = distro_ps,
+            attach_args_ps = attach_args_ps,
             result = tmp_result_str
         )
     } else {
@@ -5534,7 +5632,7 @@ fn attach_port_to_wsl_blocking(port_name: String, distro: Option<String>, author
                  exit 1 \
                }}; \
                'bind成功，开始附加到WSL...' | Out-File -FilePath '{result}' -Encoding UTF8 -Append; \
-               $attachOut = & usbipd.exe attach --wsl --busid {busid} {distro} 2>&1 | Out-String; \
+               $attachOut = & usbipd.exe {attach_args_ps} 2>&1 | Out-String; \
                'attach输出: ' + $attachOut | Out-File -FilePath '{result}' -Encoding UTF8 -Append; \
                if ($LASTEXITCODE -ne 0) {{ \
                  'attach失败，退出码: ' + $LASTEXITCODE | Out-File -FilePath '{result}' -Encoding UTF8 -Append; \
@@ -5546,7 +5644,7 @@ fn attach_port_to_wsl_blocking(port_name: String, distro: Option<String>, author
                exit 1 \
              }}",
             busid = busid,
-            distro = distro_ps,
+            attach_args_ps = attach_args_ps,
             result = tmp_result_str
         )
     };
@@ -5671,6 +5769,46 @@ fn is_valid_busid(s: &str) -> bool {
     let b = parts.next().unwrap_or("");
     !a.is_empty() && a.chars().all(|c| c.is_ascii_digit())
         && !b.is_empty() && b.chars().all(|c| c.is_ascii_digit())
+}
+
+/// usbipd 5.3 把 `--distribution <distro>` 改成了 `--wsl <distro>`（且说明选中发行版已不需要）。
+/// 旧版（4.x）只有 `--distribution`。看 `usbipd attach --help` 里有没有 `--distribution`
+/// 决定用哪套参数，不要按版本号猜（5.3 的版本串带 branch/sha 后缀）。
+fn usbipd_attach_help_has_distribution_flag() -> bool {
+    match hidden_command("usbipd").args(["attach", "--help"]).output() {
+        Ok(out) => {
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            text.contains("--distribution")
+        }
+        Err(_) => true, // 读不到 help 时按历史语法兜底
+    }
+}
+
+/// 生成 `usbipd attach` 的参数（不含程序名）。`legacy_distribution_flag=true` 对应 5.3 之前
+/// 的 `attach --wsl --busid X --distribution D`；false 对应 5.3+ 的
+/// `attach --wsl D --busid X`（没有 distro 时两边都是 `attach --wsl --busid X`）。
+fn usbipd_attach_args(busid: &str, distro: Option<&str>, legacy_distribution_flag: bool) -> Vec<String> {
+    let distro = distro.map(str::trim).filter(|s| !s.is_empty());
+    let mut args = vec!["attach".to_string(), "--wsl".to_string()];
+    match (distro, legacy_distribution_flag) {
+        (Some(d), true) => {
+            args.push("--busid".to_string());
+            args.push(busid.to_string());
+            args.push("--distribution".to_string());
+            args.push(d.to_string());
+        }
+        (Some(d), false) => {
+            args.push(d.to_string());
+            args.push("--busid".to_string());
+            args.push(busid.to_string());
+        }
+        (None, _) => {
+            args.push("--busid".to_string());
+            args.push(busid.to_string());
+        }
+    }
+    args
 }
 
 /// 通过 UAC 提权执行 usbipd detach
@@ -7506,6 +7644,53 @@ mod util_tests {
         assert!(!super::is_valid_busid("1-1-1"));        // 三段
     }
 
+    /// usbipd 5.3 的 list 多出 Persisted 段（GUID + 历史设备名，含历史 COM 号）。
+    /// 按 COM 名找 busid 时不能命中这些行 —— 实机 CH343 的 COM14 就撞到了 persisted GUID 行。
+    #[test]
+    fn usbipd_53_list_keeps_only_connected_rows() {
+        let sample = concat!(
+            "Connected:\n",
+            "BUSID  VID:PID    DEVICE                                                        STATE\n",
+            "4-2    ffff:0002  USB 串行设备 (COM9)                                               Shared\n",
+            "4-3    1a86:55d3  USB-Enhanced-SERIAL CH343 (COM9)                              Shared\n",
+            "\n",
+            "Persisted:\n",
+            "GUID                                  DEVICE\n",
+            "97e0b424-d1c3-4b83-a64a-b973791ba986  USB-Enhanced-SERIAL CH343 (COM14)\n",
+        );
+        let rows = super::usbipd_connected_lines(sample);
+        assert_eq!(rows.len(), 3); // 表头 + 两台 Connected 设备
+        assert!(rows.iter().any(|l| l.contains("4-3")));
+        assert!(!rows.iter().any(|l| l.contains("97e0b424")));
+        // 旧版（无分段标题）保持原样：所有非空行都留下，由调用方按表头/格式过滤
+        let old = "1-4    1a86:7523  USB-SERIAL CH340 (COM8)  Shared\n";
+        assert_eq!(super::usbipd_connected_lines(old).len(), 1);
+    }
+
+    /// usbipd 5.3 把 --distribution 移进 --wsl 的可选参数；旧版命令仍要能用。
+    #[test]
+    fn usbipd_attach_args_support_53_and_legacy_syntax() {
+        let joined = |args: Vec<String>| args.join(" ");
+        assert_eq!(
+            joined(super::usbipd_attach_args("4-3", Some("Ubuntu-20.04"), true)),
+            "attach --wsl --busid 4-3 --distribution Ubuntu-20.04"
+        );
+        assert_eq!(
+            joined(super::usbipd_attach_args("4-3", Some("Ubuntu-20.04"), false)),
+            "attach --wsl Ubuntu-20.04 --busid 4-3"
+        );
+        for legacy in [true, false] {
+            assert_eq!(
+                joined(super::usbipd_attach_args("4-3", None, legacy)),
+                "attach --wsl --busid 4-3"
+            );
+            assert_eq!(
+                joined(super::usbipd_attach_args("4-3", Some("  "), legacy)),
+                "attach --wsl --busid 4-3"
+            );
+        }
+    }
+
     #[test]
     fn bt_addr_to_u64_parses_mac() {
         // 冒号分隔（本应用显示与前端回传的形式）
@@ -7520,6 +7705,7 @@ mod util_tests {
         // 不能溢出：48 位地址须落在 u64 内且高位在前
         assert!(super::bt_addr_to_u64("FF:FF:FF:FF:FF:FF").unwrap() < u64::MAX);
     }
+
 }
 
 /// 解析版本号字符串，返回 (major, minor, patch) 元组

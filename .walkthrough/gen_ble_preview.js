@@ -3496,6 +3496,11 @@ try {
     'toggleWslMapping 的签名就是 (busid, checked)');
   check(/var device = mcpWslDeviceByBusid\(busid\);/.test(html),
     '函数体内按 busid 取设备（唯一真源 _wslDevices）');
+  check(/var attachId = device\.busid;/.test(html) && /var autoAttachId = d\.busid;/.test(html) &&
+        !/hasCom \? (?:device|d)\.port : (?:device|d)\.busid/.test(html),
+    '手动/自动映射都按 busid 寻址（usbipd 5.3 的 COM 后缀可能过期或撞号，按 COM 找会映射错设备）');
+  check(/usbipd_connected_lines/.test(mainRs) && /Persisted:/.test(mainRs),
+    '后端只从 usbipd list 的 Connected 段找设备（5.3 的 Persisted 段是历史 GUID 行，不能当匹配源）');
   check(/if \(mapBusid\) itemRes\.mapRequest = mcpWslMapOutcome\(mapBusid, after\);/.test(html),
     '界面桥把 mapRequest 挂进回执（同步回执只能说"发起了"，不能说"映射好了"）');
   // 映射前必须先停掉目标 COM 口的监控：attach 后 Windows 侧端口消失，

@@ -1,19 +1,26 @@
-## v0.6.4
+## v0.6.5
 
-本版让运行中的程序更早发现并提示新版本，同时修正更新检查在 GitHub API 返回非 2xx 时给出错误提示不准确的问题。
+本版修复 usbipd-win 5.3 下 WSL 端口映射失败、甚至把设备 4-3 映射成 4-2 的问题，并同步更新 WSL 指南。
 
 ### 🔧 修复
 
-**1. 更新检测更及时**
+**1. 映射按 BUSID 寻址，不再依赖 COM 名**
 
-- 更新检查的轮询间隔从 10 分钟缩短到 3 分钟。
-- 窗口重新获得焦点或从最小化恢复显示时立即检查一次，不用等下一轮定时器。
-- 同一时间只允许一个检查在途，聚焦与定时器同时触发不会并发重复请求。
-- `check_update` 成功后写入一条调试日志（current / latest / has_update），便于确认检查确实跑过。
+- usbipd-win 5.3 的 `usbipd list` 里 CH343 的 COM 后缀可能是过期或重号的（实机实际为 COM16，输出却写 COM9，与另一台设备同号）。旧逻辑用 COM 名去 `usbipd list` 反查 busid，会命中错误的设备（点 4-3 却映射 4-2）。
+- 手动映射与自动映射现在都把当前设备的 BUSID 直接交给后端，不再经过 COM 名反查。
 
-**2. 正确区分网络失败与 GitHub API 错误**
+**2. 适配 usbipd-win 5.3 的 attach 参数**
 
-- 之前 GitHub API 返回 403 等非 2xx 时会统一报成「无法连接 GitHub，请检查网络」。现在会如实报告「GitHub API 返回错误状态码: …」，方便判断是网络问题还是限流等原因。
+- 5.3 把 `--distribution <名称>` 改为 `--wsl <名称>`，旧参数会直接被拒。程序根据 `usbipd attach --help` 自动选择新/旧写法，旧版 usbipd 继续使用 `--distribution`。
+- 普通权限直连与 UAC 提权脚本两条路径都已同步。
+
+**3. 只读 usbipd list 的 Connected 段**
+
+- 5.3 的 `usbipd list` 多了 `Persisted:` 段（历史 GUID 行，里面也有旧设备的 COM 名）。按 COM 名匹配时可能先命中这些行，导致「无法解析 COM14 的 busid」。现在解析和反查都只看 Connected 段。
+
+**4. 设备表显示 Windows 的真实 COM 口**
+
+- 未映射时通过 `usbipd state` 的 InstanceId 对照 Windows 当前端口表，纠正 usbipd 输出里过期/重号的 COM 后缀（CH343 显示 COM16 而不是 list 里错误的 COM9）；映射前停止监控与授权窗口显示也用到正确的端口。
 
 ### 📦 安装说明
 

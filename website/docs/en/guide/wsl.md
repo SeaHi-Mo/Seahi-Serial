@@ -23,7 +23,7 @@ Stopping a distribution runs `wsl --terminate <distro>`. Mapped devices revert t
 
 When the distribution list cannot be read, the panel displays WSL's raw error text and does not generate distribution cards. A background check runs every 2 seconds and pushes status changes to the UI.
 
-The Map to dropdown selects the target distribution: an empty value means the default distribution; with multiple distributions, mapping explicitly passes `--distribution <name>`.
+The Map to dropdown selects the target distribution; an empty value means no explicit distribution. Starting with usbipd-win 5.3, the distribution is passed as the argument of `--wsl <name>` (that version states that selecting a specific distribution is no longer required). Older usbipd versions automatically receive `--distribution <name>` instead. Mapping is addressed by BUSID and does not depend on COM names that may be stale or duplicated.
 
 <GuideMedia
   src="/img/guide/wsl-quick.mp4"
@@ -32,7 +32,7 @@ The Map to dropdown selects the target distribution: an empty value means the de
 
 ## Device list
 
-The table is built from `usbipd list` and refreshes every 5 seconds; plugging or unplugging a device also triggers an immediate refresh.
+The table is built from the Connected section of `usbipd list` (starting with usbipd 5.3 the output is split into Connected and Persisted; Persisted contains historical device records and is not shown) and refreshes every 5 seconds; plugging or unplugging a device also triggers an immediate refresh. The port column uses the real COM port of the current Windows device instance, not the possibly stale or duplicated COM suffix in usbipd output.
 
 | Column | Description |
 |---|---|

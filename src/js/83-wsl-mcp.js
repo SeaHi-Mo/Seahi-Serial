@@ -319,7 +319,9 @@ async function toggleWslMapping(busid, checked) {
     _wslBusy[device.busid] = true;
     renderWslDeviceList('main');
     
-    var attachId = device.hasCom ? device.port : device.busid;
+    // 映射一律按 busid 寻址：COM 名会变，usbipd 5.3 的 Description 里 COM 后缀还可能过期/撞号
+    // （实机 CH343 实际 COM16，list 却写成 COM9，与另一台设备同号 → 按 COM 搜索会映射错设备）。
+    var attachId = device.busid;
     
     try {
         if (checked) {
@@ -453,7 +455,7 @@ async function autoMapCheck() {
             // 连续失败 3 次后暂停该设备（防 UAC 弹窗轰炸），成功或用户重开自动映射时重置
             if (d.vidpid && _wslAutoMap[d.vidpid] && d.status !== 'mapped' && !_wslBusy[d.busid] && !((_wslAutoFailCount[d.vidpid] || 0) >= 3)) {
                 _wslBusy[d.busid] = true;
-                var autoAttachId = d.hasCom ? d.port : d.busid;
+                var autoAttachId = d.busid;
                 (function(device, attachId) {
                     tasks.push(
                         (async function() {
@@ -519,4 +521,3 @@ async function autoMapCheck() {
 }
 
 // 说明：原 refreshWslDevices() 已删除（零调用，等价于 loadWslDevices('main')）。
-
