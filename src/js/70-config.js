@@ -3,12 +3,16 @@
    与现有函数互相调用照旧；**别改成 type="module"**（模块作用域会让它们全部失效）。 */
 /* ===== 自动更新 ===== */
 var _updateInfo = null;
+var _updateChecking = false;
 
-// 检查更新（启动 2 秒后调用，之后每 10 分钟轮询；间隔在 90-init.js 里设置）
+// 检查更新（启动 2 秒后调用，之后每 3 分钟轮询；窗口聚焦 / 恢复显示时也会立即调用）
 async function checkForUpdate() {
+    // 上一次检查还没回来就不再并发发一次（聚焦、定时器可能撞在一起）
+    if (_updateChecking) return;
     // 已经发现更新且拿到了可下载的包，无需重复检查。
     // 无匹配安装包时 download_url 为空：下一个轮询周期要重新检查，Release 补包后按钮必须能恢复。
     if (_updateInfo && _updateInfo.has_update && _updateInfo.download_url) return;
+    _updateChecking = true;
     try {
         var result = await invoke('check_update');
         if (result.has_update) {
@@ -32,6 +36,8 @@ async function checkForUpdate() {
     } catch (e) {
         console.warn('检查更新失败:', e);
         reportError(e, 'checkForUpdate');
+    } finally {
+        _updateChecking = false;
     }
 }
 

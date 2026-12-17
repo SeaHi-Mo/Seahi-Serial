@@ -7663,27 +7663,17 @@ async fn check_update() -> Result<UpdateInfo, String> {
 
     let api_url = "https://api.github.com/repos/SeaHi-Mo/Seahi-Serial/releases/latest";
 
-    // 尝试多个来源检查更新
-    let mut resp = None;
-
-    // 1. 直连 GitHub API
-    let direct = client
+    // 直连 GitHub API
+    let resp = match client
         .get(api_url)
         .header("User-Agent", "seahi-serial-updater")
         .send()
-        .await;
-    if let Ok(r) = direct {
-        if r.status().is_success() {
-            resp = Some(r);
-        }
-    }
-
-    // 2. 网络失败不上报错误（瞬态问题，前端已优雅处理）
-    if resp.is_none() {
-        return Err("无法连接 GitHub，请检查网络".to_string());
-    }
-
-    let resp = resp.unwrap();
+        .await
+    {
+        Ok(r) => r,
+        // 网络失败不上报错误（瞬态问题，前端已优雅处理）
+        Err(_) => return Err("无法连接 GitHub，请检查网络".to_string()),
+    };
 
     if !resp.status().is_success() {
         let msg = format!("GitHub API 返回错误状态码: {}", resp.status());
@@ -7700,6 +7690,10 @@ async fn check_update() -> Result<UpdateInfo, String> {
         })?;
 
     let has_update = is_newer_version(&current, &release.tag_name);
+    dbg_log(&format!(
+        "check_update: current={} latest={} has_update={}",
+        current, release.tag_name, has_update
+    ));
 
     // 按当前程序架构挑安装包：x64 只装 x64 包，x86 只装 x86 包。
     // 旧逻辑无脑优先 "-setup.exe"，64 位用户总拿到无架构标记、以 32 位模式装进

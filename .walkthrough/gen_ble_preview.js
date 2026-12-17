@@ -9007,6 +9007,7 @@ try {
     const calls = [];
     const toasts = [];
     let queued = [];
+    let held = null;
     const btn = { textContent: '', title: '', style: {}, _cls: new Set() };
     btn.classList = {
       add: function (c) { btn._cls.add(c); },
@@ -9015,9 +9016,14 @@ try {
     };
     const ctx = {
       _updateInfo: null,
+      _updateChecking: false,
       invoke: function (cmd, args) {
         calls.push({ cmd: cmd, args: args });
         if (cmd === 'check_update') {
+          if (held) {
+            const v = held.value;
+            return new Promise(function (res) { held.res = function () { res(v); }; });
+          }
           return Promise.resolve(queued.length ? queued.shift() : { has_update: false });
         }
         if (cmd === 'download_update') {
@@ -9074,6 +9080,26 @@ try {
     check(calls.filter(function (c) { return c.cmd === 'download_update'; }).length === 1 &&
           calls.filter(function (c) { return c.cmd === 'install_update'; }).length === 1,
       '更新下载：按钮恢复后依次调用 download_update 与 install_update');
+
+    // ⑤ 聚焦 / 定时器可能连着触发：一次检查未回来时不能并发再发一个
+    ctx._updateInfo = null;
+    held = { value: { has_update: false } };
+    const beforeHeld = calls.filter(function (c) { return c.cmd === 'check_update'; }).length;
+    const p1 = ctx.checkForUpdate();
+    const p2 = ctx.checkForUpdate();
+    check(calls.filter(function (c) { return c.cmd === 'check_update'; }).length === beforeHeld + 1,
+      '更新检查：上一次请求还没回来时，聚焦/定时器再次触发不会并发再发 check_update');
+    const h = held;
+    h.res();
+    held = null;
+    await p1;
+    await p2;
+    check(ctx._updateChecking === false, '更新检查：请求结束后解除在途闸（下一次仍能检查）');
+
+    check(html.includes("setInterval(checkForUpdate, 3 * 60 * 1000)") &&
+          html.includes("addEventListener('focus', function () { checkForUpdate(); })") &&
+          /if \(!document\.hidden\) checkForUpdate\(\);/.test(html),
+      '更新检查：3 分钟轮询 + 窗口聚焦 / 恢复显示时立即检查（不用等下一轮定时）');
   }
 
   /* ===== 端口框里的名字怎么摆（2026-11 用户报「WSL 分栏端口号向右对齐」）=====

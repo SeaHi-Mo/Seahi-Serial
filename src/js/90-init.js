@@ -113,8 +113,13 @@ document.addEventListener('DOMContentLoaded', function() {
 
         // 延迟检查更新，避免与端口加载竞争网络和 CPU 资源
         setTimeout(checkForUpdate, 2000);
-        // 每 10 分钟轮询一次更新，运行中也能发现新版本
-        setInterval(checkForUpdate, 10 * 60 * 1000);
+        // 每 3 分钟轮询一次更新（原来 10 分钟：发布后要等很久才会出现更新按钮）
+        setInterval(checkForUpdate, 3 * 60 * 1000);
+        // 用户切回程序 / 从最小化恢复时立即查一次，不用等下一轮定时
+        window.addEventListener('focus', function () { checkForUpdate(); });
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) checkForUpdate();
+        });
 
         // 监听设备变更事件，自动刷新端口列表（防抖 150ms）
         if (window.__TAURI__ && window.__TAURI__.event) {
