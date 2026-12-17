@@ -9002,6 +9002,80 @@ try {
     check(ctx.NF_OPENING === false, '打开编辑器失败后同样解除在途闸（否则这一辈子都点不动）');
   }
 
+  /* ===== 自动更新：无匹配安装包 → 定时重试 → 补包后恢复（PR #26 审核补充） ===== */
+  async function runUpdateCheckTests() {
+    const calls = [];
+    const toasts = [];
+    let queued = [];
+    const btn = { textContent: '', title: '', style: {}, _cls: new Set() };
+    btn.classList = {
+      add: function (c) { btn._cls.add(c); },
+      remove: function (c) { btn._cls.delete(c); },
+      contains: function (c) { return btn._cls.has(c); }
+    };
+    const ctx = {
+      _updateInfo: null,
+      invoke: function (cmd, args) {
+        calls.push({ cmd: cmd, args: args });
+        if (cmd === 'check_update') {
+          return Promise.resolve(queued.length ? queued.shift() : { has_update: false });
+        }
+        if (cmd === 'download_update') {
+          return Promise.resolve('C:\\Temp\\seahi-serial-update\\Seahi-Serial-Setup-0.6.3-x64.exe');
+        }
+        return Promise.resolve();
+      },
+      document: { getElementById: function (id) { return id === 'updateBtn' ? btn : null; } },
+      showToast: function (msg, type) { toasts.push({ msg: msg, type: type }); },
+      reportError: function () {},
+      console: { warn: function () {} }
+    };
+    vm.createContext(ctx);
+    vm.runInContext([
+      extractFunction('checkForUpdate'),
+      extractFunction('downloadAndInstallUpdate')
+    ].join('\n'), ctx);
+
+    // ① 发现新版本但没有匹配架构的包：按钮明确说明，且不直接去下载
+    queued = [
+      { has_update: true, latest_version: 'v0.6.3', arch: 'x64', download_url: '' },
+      { has_update: true, latest_version: 'v0.6.3', arch: 'x64',
+        download_url: 'https://example.com/Seahi-Serial-Setup-0.6.3-x64.exe', sha256: null, size: 1 }
+    ];
+    await ctx.checkForUpdate();
+    check(btn.textContent === '新版本 v0.6.3 · 无匹配安装包' &&
+          btn.classList.contains('disabled') && btn.style.display === 'inline-flex',
+      '更新按钮：无当前架构安装包时显示「无匹配安装包」并禁用样式，不再点了没反应');
+    check(/x64/.test(btn.title) && /官网下载/.test(btn.title),
+      '更新按钮：无匹配安装包时说明里写清当前架构与手动下载去处');
+    check(calls.length === 1 && calls[0].cmd === 'check_update',
+      '更新检查：无匹配安装包时没有去下载');
+
+    await ctx.downloadAndInstallUpdate();
+    check(toasts.length === 1 && toasts[0].type === 'info' && /当前架构暂无可用更新包/.test(toasts[0].msg),
+      '更新按钮：点了无匹配安装包时只提示走官网下载，不发起 download_update');
+    check(!calls.some(function (c) { return c.cmd === 'download_update'; }),
+      '更新下载：无 download_url 时绝不调用 download_update');
+
+    // ② 无匹配状态不能把后续轮询卡死：下一次检查必须再问；补包后按钮自动恢复
+    await ctx.checkForUpdate();
+    check(calls.filter(function (c) { return c.cmd === 'check_update'; }).length === 2,
+      '★ 更新检查：无匹配安装包后下一次轮询仍会重新 check_update（否则补包后到重启前一直恢复不了）');
+    check(btn.textContent === '更新 v0.6.3' && !btn.classList.contains('disabled'),
+      '更新检查：补上匹配安装包后按钮恢复为「更新 v0.6.3」并撤掉禁用样式');
+
+    // ③ 已经拿到可下载包 → 保持原行为：后续轮询不再重复打 GitHub API
+    await ctx.checkForUpdate();
+    check(calls.filter(function (c) { return c.cmd === 'check_update'; }).length === 2,
+      '更新检查：已拿到可下载的更新后，后续轮询仍不重复请求');
+
+    // ④ 恢复后的按钮能真正下载并安装
+    await ctx.downloadAndInstallUpdate();
+    check(calls.filter(function (c) { return c.cmd === 'download_update'; }).length === 1 &&
+          calls.filter(function (c) { return c.cmd === 'install_update'; }).length === 1,
+      '更新下载：按钮恢复后依次调用 download_update 与 install_update');
+  }
+
   /* ===== 端口框里的名字怎么摆（2026-11 用户报「WSL 分栏端口号向右对齐」）=====
      根因：WSL 那边绕过 `setPortLabel()` 直接写 `.sel-text` 的 textContent ——
      `name-truncated`（就是那条 `text-align:right`）留在元素上、`data-full-name` 还是旧名字。
@@ -9071,7 +9145,7 @@ try {
     })();
   })();
 
-  runQcmdLoopAsyncTests().then(runWslMapStopAsyncTests).then(runNodeRedOpenTests).then(function () {
+  runQcmdLoopAsyncTests().then(runWslMapStopAsyncTests).then(runNodeRedOpenTests).then(runUpdateCheckTests).then(function () {
     console.log(`\n结果: ${pass} passed, ${fail} failed` + (skippedDsl ? `（另有 ${skippedDsl} 条 DSL 用例跳过：等回话/期望/重试/跳转已停用）` : ''));
     process.exit(fail ? 1 : 0);
   }, function (e) {

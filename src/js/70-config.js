@@ -6,8 +6,9 @@ var _updateInfo = null;
 
 // 检查更新（启动 2 秒后调用，之后每 10 分钟轮询；间隔在 90-init.js 里设置）
 async function checkForUpdate() {
-    // 已经发现更新且按钮可见，无需重复检查
-    if (_updateInfo && _updateInfo.has_update) return;
+    // 已经发现更新且拿到了可下载的包，无需重复检查。
+    // 无匹配安装包时 download_url 为空：下一个轮询周期要重新检查，Release 补包后按钮必须能恢复。
+    if (_updateInfo && _updateInfo.has_update && _updateInfo.download_url) return;
     try {
         var result = await invoke('check_update');
         if (result.has_update) {
@@ -612,4 +613,3 @@ async function loadAndApplyConfig() {
     }
     _loadingConfig = false;
 }
-

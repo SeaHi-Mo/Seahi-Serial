@@ -330,7 +330,7 @@ tokio = { version = "1", features = ["time", "rt", "net", "sync", "io-util"] }
 |---|---|---|
 | **A. 客户端配置安装器** | `npx seahi-serial-mcp install`：读应用写出的发现文件 `%APPDATA%\seahi-serial\mcp-endpoint.json`（§4.3），把 `mcpServers` 条目**自动写进** Claude Desktop / Cursor 的配置文件，并提示重启客户端 | ✅ **推荐**。纯增量、不碰架构，把"复制粘贴配置"升级成"一条命令"；弹窗里的一键复制（§10.2）仍作为保底路径 |
 | **B. stdio↔SSE 适配器** | 一个瘦包，把本机 SSE 端点转成 stdio 暴露给**只支持 stdio** 的客户端 | ⚠️ 可选但**先不做**：与你"只采用 SSE 模式"的约束冲突（多一条链路、多一个进程、多一处要维护的失败模式） |
-| **C. 用 npm 分发"应用本身"** | `postinstall` 自动下载 `Seahi-Serial-Setup-x.y.z.exe` 或绿色版 exe | ❌ 不推荐：会丢掉 Inno Setup 已有的快捷方式、卸载项、WebView2 引导、usbipd-win 打包、PATH 处理；且 postinstall 下载 exe 容易撞企业代理、npm 脚本禁用策略、杀软与 SmartScreen 告警 |
+| **C. 用 npm 分发"应用本身"** | `postinstall` 自动下载 `Seahi-Serial-Setup-x.y.z-x64.exe` 或绿色版 exe | ❌ 不推荐：会丢掉 Inno Setup 已有的快捷方式、卸载项、WebView2 引导、usbipd-win 打包、PATH 处理；且 postinstall 下载 exe 容易撞企业代理、npm 脚本禁用策略、杀软与 SmartScreen 告警 |
 
 > 另注意：`package.json` 现在是 `"private": true`（它只作为 `@tauri-apps/cli` 的宿主，`name` 还是 `serial-debugger`）。要发包必须**另建一个包**（如 `seahi-serial-mcp`），不能直接复用这个。
 

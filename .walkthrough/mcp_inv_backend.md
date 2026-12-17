@@ -111,7 +111,7 @@
 | 35 | `save_config` | `config_json:String` | `()` | `fs::write(%APPDATA%\seahi-serial\config.json, config_json)` | 外部副作用（写文件） | **sync** | ✓ (5) |
 | 36 | `load_config` | 无 | `String`（JSON；文件不存在返回 `""`） | 读 `config.json` | **纯读**（磁盘） | **sync** | ✓ (2) |
 | 37 | `backup_config` | 无 | `String`（备份文件绝对路径） | 把 `config.json` 复制成 `config.json.bak` | 外部副作用（写文件） | **sync** | ✓ (1) |
-| 38 | `check_update` | 无 | `UpdateInfo { has_update, latest_version, current_version, download_url, sha256?, size? }` | 请求 `https://api.github.com/repos/SeaHi-Mo/Seahi-Serial/releases/latest`（8s 超时），挑 `-setup.exe` / `.exe` / `.msi`，把 `(url,sha256,size)` 缓存进全局 `UPDATE_INFO_CACHE` | 外部副作用（HTTP 出网）+ 长耗时 | async（tokio，不阻塞主线程） | ✓ (1) |
+| 38 | `check_update` | 无 | `UpdateInfo { has_update, latest_version, current_version, arch, download_url, sha256?, size? }` | 请求 `https://api.github.com/repos/SeaHi-Mo/Seahi-Serial/releases/latest`（8s 超时），按当前程序架构挑明确标注同架构的包（同架构内 Inno exe 优先，MSI 兜底），把 `(url,sha256,size)` 缓存进全局 `UPDATE_INFO_CACHE` | 外部副作用（HTTP 出网）+ 长耗时 | async（tokio，不阻塞主线程） | ✓ (1) |
 | 39 | `download_update` | `download_url:String`, `_sha256:Option<String>`, `_size:Option<u64>`（**后两个被忽略**，只用后端缓存） | `String`（`%TEMP%\seahi-serial-update\<file>`） | 下载安装包，校验 SHA-256（缺失则用 size 兜底），失败即删 | 外部副作用（HTTP + 写文件）+ **长耗时（300s 超时，全程在 tokio 上 await）** | async | ✓ (1) |
 | 40 | `install_update` | `app:tauri::AppHandle`, `file_path:String` | `()` | 校验路径必须在 `%TEMP%\seahi-serial-update\` 且扩展名 exe/msi → 起安装进程 → `emit("save-before-exit")` → `sleep(600ms)` → **`std::process::exit(0)`** | 外部副作用（起进程 + **杀本进程**） | **sync** | ✓ (1) |
 | 41 | `get_window_size` | `window:tauri::Window` | `(u32, u32)` | 内尺寸（JSON 数组 `[w,h]`） | 纯读 | **sync** | ✓ (2) |

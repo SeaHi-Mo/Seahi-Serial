@@ -7240,7 +7240,7 @@ mod util_tests {
         );
         assert!(super::pick_installer_asset(&assets, "x86").is_none());
 
-        // 同架构多个包：优先 NSIS exe，保持原有习惯
+        // 同架构多个包：优先 Inno Setup exe（与官网下载给的安装器保持一致）
         let assets = vec![
             asset("Seahi-Serial-Setup-0.6.1-x64.exe"),
             asset("Seahi.Serial_0.6.1_x64_en-US.msi"),
@@ -7262,7 +7262,7 @@ mod util_tests {
         assert!(super::pick_installer_asset(&assets, "x64").is_none());
 
         // 双架构发布后的完整资产组合（CI 产出四个包）：各自选到自己的 Inno 安装包，
-        // 且与 MSI 并存时优先 NSIS —— 这样能沿用旧 AppId 原位升级，不残留两份程序。
+        // 且与 MSI 并存时优先 Inno —— 与官网下载入口保持同一种安装器。
         let assets = vec![
             asset("Seahi-Serial-Setup-0.6.1-x64.exe"),
             asset("Seahi.Serial_0.6.1_x64_en-US.msi"),
@@ -7622,8 +7622,8 @@ fn asset_arch(name: &str) -> Option<&'static str> {
     None
 }
 
-/// 安装包类型优先级：NSIS exe > 其他 exe > MSI。
-/// 同架构下多个包并存时，保持"优先 NSIS"的原有习惯（有 -setup.exe 就用它）。
+/// 安装包类型优先级：Inno Setup exe > 其他 exe > MSI。
+/// 同架构下多个包并存时优先 Inno 安装包（官网下载给的也是它）；MSI 仅作兜底。
 fn installer_priority(name: &str) -> u8 {
     let n = name.to_ascii_lowercase();
     if n.contains("-setup") && n.ends_with(".exe") {
@@ -7639,8 +7639,9 @@ fn installer_priority(name: &str) -> u8 {
 
 /// 按当前程序架构挑选安装包：只认**明确标注了同架构**的资产。
 ///
-/// 未标注架构的 `Seahi-Serial-Setup-x.y.z.exe`（32 位 Inno 安装器）不再作为兜底 ——
-/// 那正是 64 位用户被"更新成 x86"的根因。宁可提示"暂不可用"，也不装错架构。
+/// 未标注架构的 `Seahi-Serial-Setup-x.y.z.exe`（v0.6.2 及以前，以 32 位安装模式装进
+/// Program Files (x86) 的旧 Inno 包）不再作为兜底 —— 那正是 64 位用户被"更新成 x86"
+/// 的根因。宁可提示"暂不可用"，也不装错架构。
 fn pick_installer_asset<'a>(assets: &'a [GitHubAsset], arch: &str) -> Option<&'a GitHubAsset> {
     let mut candidates: Vec<&'a GitHubAsset> = assets
         .iter()
@@ -7701,7 +7702,8 @@ async fn check_update() -> Result<UpdateInfo, String> {
     let has_update = is_newer_version(&current, &release.tag_name);
 
     // 按当前程序架构挑安装包：x64 只装 x64 包，x86 只装 x86 包。
-    // 旧逻辑无脑优先 "-setup.exe"，导致 64 位用户每次更新都跑 32 位 Inno 安装器。
+    // 旧逻辑无脑优先 "-setup.exe"，64 位用户总拿到无架构标记、以 32 位模式装进
+    // Program Files (x86) 的旧 Inno 包。
     let arch = current_arch();
     let (download_url, sha256, size) = if has_update {
         match pick_installer_asset(&release.assets, arch) {

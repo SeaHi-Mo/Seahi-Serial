@@ -2,7 +2,7 @@
 ; 使用 Inno Setup Compiler (ISCC) 编译此脚本生成安装程序
 
 #define MyAppName "Seahi Serial"
-#define MyAppVersion "0.6.2"
+#define MyAppVersion "0.6.3"
 #define MyAppPublisher "SeaHi"
 #define MyAppExeName "seahi-serial.exe"
 #define MyAppDescription "串口调试器 - Tauri 2 桌面应用"
@@ -25,7 +25,9 @@
   #define AppIdValue "{{C3D4E5F6-A7B8-9012-CDEF-345678901234}"
 #else
   #define MainExeDir "src-tauri\target\release"
-  ; x64 沿用历史 AppId：旧的无架构标记 Inno 包能原位升级到 -x64 包，不残留两份程序
+  ; x64 沿用历史 AppId。注意：v0.6.2 及更早的 Inno 包是 32 位安装模式，新版改成 64 位
+  ; 安装模式后按 Inno 的 Same Application 规则两者不算同一应用 —— 由 [Code] 的
+  ; UninstallLegacyInno 在安装前调用旧卸载器，避免旧副本留在 Program Files (x86)。
   #define AppIdValue "{{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}"
 #endif
 
@@ -77,8 +79,8 @@ OutputBaseFilename=Seahi-Serial-Setup-{#MyAppVersion}-{#AppArch}
 ; 会指向 Program Files (x86)，用户会误以为装成了 x86（v0.6.1 的实际投诉）。
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
-; 同 AppId 升级时 Inno 默认沿用旧安装目录 —— 旧版 Inno 包装在 Program Files (x86)，
-; 不强制重置的话 64 位用户升级后目录仍是 (x86)，看起来像没修好。
+; 同 AppId 的 64 位模式升级默认沿用旧安装目录；强制不用旧目录，保证默认落在 Program Files。
+; （v0.6.2 及更早的 32 位模式安装不算「同一应用」，见 [Code] UninstallLegacyInno。）
 UsePreviousAppDir=no
 #endif
 SetupIconFile=src-tauri\icons\icon.ico
@@ -449,6 +451,37 @@ begin
   ModifyPathEntry('remove', ExpandConstant('{app}\platform-tools'));
 end;
 
+/// v0.6.2 及更早的 Inno 包是 32 位安装模式（当时的 Inno 包虽然装的是 x64 主程序，
+/// 但没写 ArchitecturesInstallIn64BitMode，默认落到 Program Files (x86)）。
+/// v0.6.3 的 x64 包改成 64 位安装模式后，Inno 的 Same Application 规则（AppId 与
+/// 32/64 位安装模式都要相同）会把它当作另一个应用 → 并存安装、旧副本残留。
+/// 这里在装文件前主动跑旧卸载器；只查 32 位注册表视图，v0.6.3+ 的 64 位模式安装
+/// 写在 64 位视图，因此反复升级不会命中自己。
+#if AppArch == "x64"
+procedure UninstallLegacyInno;
+var
+  UninstallString: String;
+  UninstallExe: String;
+  ResultCode: Integer;
+begin
+  if not RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}_is1', 'UninstallString', UninstallString) then
+    exit; // 没装过 v0.6.2 及更早的 Inno 包（或已经迁移过）
+  UninstallExe := RemoveQuotes(UninstallString);
+  if UninstallExe = '' then
+    exit;
+  Log('检测到旧版 32 位模式 Inno 安装，先卸载：' + UninstallExe);
+  if not Exec(UninstallExe, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    Log('启动旧版卸载器失败，继续安装新版（旧副本可能残留，请手动卸载旧版）');
+    exit;
+  end;
+  if ResultCode <> 0 then
+    Log(Format('旧版卸载器退出码 %d，继续安装新版（旧副本可能残留，请手动卸载旧版）', [ResultCode]))
+  else
+    Log('旧版 32 位模式安装已卸载');
+end;
+#endif
+
 /// PrepareToInstall: 官方文档指定的「关掉即将被更新的应用」时机，且早于
 /// CloseApplications 的占用检查（也早于旧版卸载器）—— 必须在这里先停掉常驻 adb，
 /// 否则同 AppId 升级时旧版卸载器删 {app} 就会失败。
@@ -456,6 +489,10 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   StopAdbServer;
+  #if AppArch == "x64"
+  // 旧版 32 位模式 Inno 不会被 Inno 当作同一应用，必须手动调用旧卸载器。
+  UninstallLegacyInno;
+  #endif
 end;
 
 /// CurStepChanged: 在安装阶段执行 usbipd 安装、PATH 追加

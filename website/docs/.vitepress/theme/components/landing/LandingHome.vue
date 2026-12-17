@@ -5,6 +5,7 @@ import { getCopy } from './copy'
 import AppWindow from './AppWindow.vue'
 import FeatureCards from './FeatureCards.vue'
 import { RELEASES_LIST } from './releases.generated'
+import { installerDownloadUrl } from '../../../download-links.ts'
 
 const { lang, theme } = useData()
 const t = computed(() => getCopy(lang.value))
@@ -35,8 +36,7 @@ const versions = computed(() => {
 const selectedVersion = ref(versions.value[0] || appVersion.value)
 const downloadAsset = computed(() => {
   const v = selectedVersion.value
-  if (!/^\d+\.\d+\.\d+$/.test(v)) return downloadPage.value
-  return `${MIRROR}${REPO}/releases/download/v${v}/Seahi-Serial-Setup-${v}.exe`
+  return installerDownloadUrl(v) || downloadPage.value
 })
 
 /* 页脚社媒：Bilibili / 嘉立创开源广场 / 立创优选（链接里的 jlc_vid 是对方给的追踪参数，原样保留） */

@@ -64,7 +64,8 @@ Git 集成项目上跑 `wrangler pages deploy` 会直接报 *project is a git pr
 2. `/guide/quick-start` 能直接访问（`cleanUrls: true`，无 `.html` 后缀）；
 3. `/download` 返回 **302** 跳到 GitHub Releases 最新版（`_redirects` 生效）；
 4. 首页版本下拉第一项 = 当前 `package.json` 的版本，下载按钮指向
-   `.../releases/download/v<版本>/Seahi-Serial-Setup-<版本>.exe`。
+   `.../releases/download/v<版本>/Seahi-Serial-Setup-<版本>-x64.exe`（v0.6.3 起；更早的版本是
+   不带架构后缀的 `Seahi-Serial-Setup-<版本>.exe`，`download-links.ts` 按版本兼容）。
 
 ## 常见问题
 
