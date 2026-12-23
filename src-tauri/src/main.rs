@@ -15,6 +15,7 @@ use serde_json::json;
 /// MCP 服务器（进程内、只用 SSE）。设计见 doc/MCP_DESIGN.md；
 /// 放在独立目录而不是继续堆进本文件：本文件已经 7000+ 行。
 mod mcp;
+mod cli_control;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -4722,11 +4723,17 @@ fn launch_wsl(dist: Option<String>) -> Result<(), String> {
 async fn shutdown_wsl(dist: String) -> Result<(), String> {
     *WSL_TERMINAL_PID.lock().unwrap_or_else(|e| e.into_inner()) = None;
     tauri::async_runtime::spawn_blocking(move || {
-        let out = run_output_timeout(hidden_command("wsl").args(["-t", &dist]), 5000)
+        // 用户实测：真实 WSL 的 -t 关闭可能需 6–11s（systemd/容器清理），5s 会在已开始关闭但尚未完成时
+        // 先报超时；放宽到 30s，让命令等到真实结果（错误信息用 WSL 自己的 UTF-16 输出解码）。
+        let out = run_output_timeout(hidden_command("wsl").args(["-t", &dist]), 30000)
             .ok_or_else(|| "关闭 WSL 发行版超时".to_string())?;
         if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("关闭 WSL 发行版失败: {}", stderr.trim()));
+            // wsl.exe 的错误文本有时写 stdout（如“不存在具有所提供名称的分发…”，UTF-16LE），
+            // stderr 反而是空的；两边都解码，优先用非空的 stderr。
+            let stderr = decode_wsl_output(&out.stderr);
+            let stdout = decode_wsl_output(&out.stdout);
+            let detail = if !stderr.trim().is_empty() { stderr.trim().to_string() } else { stdout.trim().to_string() };
+            return Err(format!("关闭 WSL 发行版失败: {}", detail));
         }
         Ok(())
     })
@@ -11298,7 +11305,7 @@ fn ble_pair_inner(app: &tauri::AppHandle, address: &str, u64_addr: u64) -> Resul
     };
     let status = result.Status().map_err(|e| format!("读取配对结果失败: {e}"))?;
     dbg_log(&format!("ble_pair: {address} 配对结果 {status:?}"));
-    Ok(status == DevicePairingResultStatus::Paired)
+    Ok(matches!(status, DevicePairingResultStatus::Paired | DevicePairingResultStatus::AlreadyPaired))
 }
 
 /// 发起配对：已配对直接返回 true；需要用户确认时经 ble-pair-request 事件询问前端
@@ -11816,6 +11823,7 @@ async fn ble_poll_notifications(state: tauri::State<'_, BleState>) -> Result<ser
             mcp::mcp_reset_token,
             mcp::mcp_client_config,
             mcp::mcp_ui_ack,
+            cli_control::cli_ui_ack,
             mcp::mcp_notify_state,
             mcp::log_push_batch,
             mcp::mcp_report_registry,
@@ -11863,6 +11871,10 @@ async fn ble_poll_notifications(state: tauri::State<'_, BleState>) -> Result<ser
             // MCP 服务器随程序启动（配置里 enabled=false 时自动跳过）。
             // 它是"寄生"在应用里的：起不来只写日志与 last_error，绝不影响主功能。
             mcp::autostart(app.handle());
+            // CLI 独立控制通道（不依赖 MCP 开关/只读模式/会话表），每个实例一个临时端口。
+            if let Err(e) = cli_control::start(app.handle().clone()) {
+                dbg_log(&format!("cli-control: 启动失败：{e}"));
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -11957,6 +11969,7 @@ async fn ble_poll_notifications(state: tauri::State<'_, BleState>) -> Result<ser
                     dbg_log("CloseRequested: cleanup done");
 
                     // MCP：广播收尾信号并释放监听端口/会话（放在最后，前面的清理不该被它拖慢）
+                    cli_control::stop();
                     mcp::shutdown_on_exit(window.app_handle());
                 }
                 _ => {}

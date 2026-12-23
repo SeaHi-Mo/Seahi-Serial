@@ -178,6 +178,12 @@ document.addEventListener('DOMContentLoaded', function() {
                     invoke('mcp_ui_ack', ack).catch(function() {});
                 });
             });
+            // CLI 下发的界面操作：复用同一个 DOM-action 分派器，但走独立的回执通道
+            window.__TAURI__.event.listen('cli-ui-cmd', function(ev) {
+                mcpUiCmdReply((ev && ev.payload) || {}, function(ack) {
+                    invoke('cli_ui_ack', { ack: ack }).catch(function() {});
+                });
+            });
             // Node-RED（自动化）通过桥写串口：回显开着才写进监视窗口（见 85-nodeflow.js 的 nfOnSent）
             window.__TAURI__.event.listen('nodered-sent', function(ev) {
                 if (typeof nfOnSent === 'function') nfOnSent(ev && ev.payload);
@@ -226,6 +232,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         // 窗口关闭前强制保存配置，防止未提交的编辑丢失
         window.addEventListener('beforeunload', function() {
+            if (window.__seahiCliConfigReloading) return; // CLI config set/import 的页内重载：不要用旧内存配置覆盖磁盘
             if (_saveConfigTimer) { clearTimeout(_saveConfigTimer); _saveConfigTimer = null; }
             qcmdFlushPendingFileSaves();   // 去抖中的"写回指令文件"也一并刷掉
             Object.keys(monitors).forEach(function(mid) { logCacheEnd(mid); }); // 关闭前 flush 并结束所有会话缓存

@@ -30,6 +30,8 @@ function createMonitorPane(mid, title, closable) {
 
     const pane = document.createElement('div');
     pane.className = 'monitor-pane';
+    pane.title = title || '';
+    pane.setAttribute('data-pane-name', title || '');
     pane.id = 'pane-' + mid;
     pane.innerHTML =
         (closable ? '<div class="pane-header pane-header-thin" id="' + mid + '-paneHeader">' + closeBtn + '</div>' : '') +
@@ -1693,4 +1695,3 @@ async function reconnectPort(mid, portName, attempt) {
 function stopReading(mid) {
     if (monitors[mid] && monitors[mid].readTimer) { clearInterval(monitors[mid].readTimer); monitors[mid].readTimer = null; }
 }
-

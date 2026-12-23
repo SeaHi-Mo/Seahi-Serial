@@ -957,6 +957,14 @@ function blePairPrompt(kind) {
 
 function showBlePairDialog(p) {
     p = p || {};
+    if (window.__seahiCliPairAutoAccept && p.kind === 'confirm') {
+        // CLI ble pair --yes 明确表示同意配对；ConfirmOnly 请求由这里代为确认。
+        logBle('[配对] CLI --yes 自动确认 confirm 请求');
+        invoke('ble_pair_respond', { accept: true, pin: '' }).catch(function(e) {
+            console.warn('[配对] CLI 自动确认失败:', e);
+        });
+        return;
+    }
     var dev = document.getElementById('blePairDev');
     if (dev) {
         var nm = (_bleConnInfo && _bleConnInfo.name) ? (' · ' + _bleConnInfo.name) : '';

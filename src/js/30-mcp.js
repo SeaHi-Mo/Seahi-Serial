@@ -5,6 +5,10 @@
  * 服务器本身跑在 Rust 侧（进程内、只监听回环、同时提供 Streamable HTTP 与遗留 SSE）；
  * 这里只负责开关、展示两种连接地址与"安装提示词"，并把状态点画出来。
  * 所有状态都来自后端 mcp_status，前端不自己猜。 */
+// CLI config 页内重载的完成标记：reloadFrontend 写入 sessionStorage 新 token，新页面脚本启动时读回；
+// CLI 轮询 reloadProbe 直到 token 变化，避免旧页面在 150ms reload 延迟期间先答应 getState 导致假成功。
+try { window.__seahiCliReloadToken = sessionStorage.getItem('__seahiCliReloadToken') || ''; }
+catch (e) { window.__seahiCliReloadToken = ''; }
 var _mcpStatus = null;
 var _mcpConfig = null;
 // 正在发 mcp_set_enabled 的那一小会儿：按钮要禁用，否则连点会陆续发出两条相反的 IPC
@@ -789,6 +793,188 @@ function mcpUiCmdReply(cmd, ackFn) {
 function mcpHandleUiCmd(op, payload) {
     payload = payload || {};
     mcpEnsureRegistry(false);
+    if (op === 'revealPane') {
+        // CLI 的页面切换：走和用户点击相同的入口按钮，并回报各页的真实可见状态。
+        var panel = String(payload.panel || '');
+        if (['serial', 'wsl', 'adb', 'ble'].indexOf(panel) < 0) {
+            return { ok: false, invalidParams: true, error: 'panel 只能是 serial / wsl / adb / ble' };
+        }
+        var changed = mcpRevealPaneFor(panel);
+        var paneIds = { serial: 'paneContainer', wsl: 'wsl-pane', adb: 'adb-pane', ble: 'ble-pane' };
+        var visible = {};
+        Object.keys(paneIds).forEach(function(k) {
+            var el = document.getElementById(paneIds[k]);
+            visible[k] = !!(el && el.style.display !== 'none');
+        });
+        return { ok: true, value: { panel: panel, changed: !!changed, visible: visible } };
+    }
+    if (op === 'setTheme') {
+        // CLI 主题命令：mode/style 至少给一个；走用户自己的主题函数并安排保存。
+        var wantTheme = payload.mode;
+        var wantStyle = payload.style;
+        if (wantTheme !== undefined && ['dark', 'light'].indexOf(wantTheme) < 0) {
+            return { ok: false, invalidParams: true, error: 'mode 只能是 dark 或 light' };
+        }
+        var styles = ['default', 'japanese', 'poetic', 'ink', 'peach', 'autumn'];
+        if (wantStyle !== undefined && styles.indexOf(wantStyle) < 0) {
+            return { ok: false, invalidParams: true, error: 'style 只能是 ' + styles.join(' / ') };
+        }
+        var changedTheme = [];
+        if (wantTheme !== undefined && _currentTheme !== wantTheme) {
+            applyTheme(wantTheme);
+            try { scheduleConfigSave(); } catch (e) { /* ignore */ }
+            changedTheme.push('theme');
+        }
+        if (wantStyle !== undefined && _currentThemeStyle !== wantStyle) {
+            selectThemeStyle(wantStyle);   // 自己会 scheduleConfigSave
+            changedTheme.push('themeStyle');
+        }
+        return { ok: true, value: { theme: _currentTheme, themeStyle: _currentThemeStyle, changed: changedTheme } };
+    }
+    if (op === 'qcmdExportText') {
+        // CLI qcmd export：只生成与「导出副本」相同的文本，不在界面弹保存框，也不改当前挂载目标。
+        var exMid = mcpSerialResolvePane(payload.pane);
+        if (!exMid) return { ok: false, notFound: true, error: '没有这个分栏: ' + (payload.pane || '(默认)') };
+        var exM = monitors[exMid];
+        var exGroups = qcmdGroups(exMid);
+        var exItems = [];
+        exGroups.forEach(function(g) { exItems = exItems.concat(g.items || []); });
+        var exStyle = exM.quickCmdsFileStyle || 'md';
+        var exPrep, exUpgraded = false;
+        if (exStyle === 'lines' && exGroups.length === 1) {
+            exPrep = { blocks: exItems.map(function(it) { return { kind: 'item', item: it, cols: { value: 0 }, cells: null }; }),
+                       style: 'lines', cols: null };
+        } else {
+            if (exStyle === 'lines') exUpgraded = true;
+            exPrep = qcmdExportPrep(exGroups, exStyle === 'tsv' ? 'tsv' : 'md', true);
+        }
+        return { ok: true, value: {
+            pane: exMid, style: exPrep.style, text: qcmdBuildText(exPrep.blocks, exPrep.style),
+            defaultName: qcmdExportBaseName(exMid) + '.' + (exPrep.style === 'tsv' ? 'tsv' : 'md'),
+            encoding: exM.quickCmdsFileEnc || 'utf-8', groups: exGroups.length, upgraded: exUpgraded,
+        } };
+    }
+    if (op === 'qcmdApplyMount') {
+        // CLI qcmd file mount：文本与 hash 由后端先用 quick_cmd_read 读取并把路径记入 allowlist。
+        var fmMid = mcpSerialResolvePane(payload.pane);
+        if (!fmMid) return { ok: false, notFound: true, error: '没有这个分栏: ' + (payload.pane || '(默认)') };
+        var fmOther = qcmdFileMountedBy(payload.path, fmMid);
+        if (fmOther) return { ok: false, error: '这个文件已经被「' + fmOther + '」挂载了：先在那里断开，否则两边写回会互相覆盖' };
+        qcmdApplyParsed(fmMid, qcmdParseText(payload.text), { path: payload.path, encoding: payload.encoding, hash: payload.hash });
+        var fmM = monitors[fmMid] || {};
+        var fmGroups = qcmdGroups(fmMid);
+        var fmCount = 0;
+        fmGroups.forEach(function(g) { fmCount += (g.items || []).length; });
+        return { ok: true, value: { pane: fmMid, file: fmM.quickCmdsFile || null,
+            encoding: fmM.quickCmdsFileEnc || 'utf-8', hash: fmM.quickCmdsFileHash || '',
+            groups: fmGroups.length, items: fmCount, verified: !!fmM.quickCmdsFileVerified } };
+    }
+    if (op === 'qcmdReloadFileNow') {
+        var frMid = mcpSerialResolvePane(payload.pane);
+        if (!frMid) return { ok: false, notFound: true, error: '没有这个分栏: ' + (payload.pane || '(默认)') };
+        var frM = monitors[frMid];
+        if (!frM.quickCmdsFile) return { ok: false, error: '该分栏没有挂载文件' };
+        return invoke('quick_cmds_read_file', { path: frM.quickCmdsFile }).then(function(res) {
+            qcmdApplyParsed(frMid, qcmdParseText(res.text), res, true);
+            var frGroups = qcmdGroups(frMid), frCount = 0;
+            frGroups.forEach(function(g) { frCount += (g.items || []).length; });
+            return { ok: true, value: { pane: frMid, file: frM.quickCmdsFile, encoding: res.encoding || frM.quickCmdsFileEnc || 'utf-8',
+                hash: res.hash || '', groups: frGroups.length, items: frCount } };
+        }).catch(function(e) {
+            return { ok: false, error: '重载失败（保留当前列表）: ' + String((e && e.message) || e) };
+        });
+    }
+    if (op === 'qcmdUnmount') {
+        var fuMid = mcpSerialResolvePane(payload.pane);
+        if (!fuMid) return { ok: false, notFound: true, error: '没有这个分栏: ' + (payload.pane || '(默认)') };
+        if (!monitors[fuMid]) return { ok: false, error: '没有这个分栏: ' + fuMid };
+        qcmdUnmountFile(fuMid);
+        var fuGroups = qcmdGroups(fuMid), fuCount = 0;
+        fuGroups.forEach(function(g) { fuCount += (g.items || []).length; });
+        return { ok: true, value: { pane: fuMid, file: null, groups: fuGroups.length, items: fuCount, changed: true } };
+    }
+    if (op === 'noderedDockNow') {
+        if (payload.mode === 'undock') {
+            nfStopDockSync();
+            return invoke('nodered_dock', { rect: null, force: false }).then(function() {
+                return { ok: true, value: { docked: false } };
+            }).catch(function(e) {
+                return { ok: false, error: 'Node-RED 脱离失败: ' + String((e && e.message) || e) };
+            });
+        }
+        var ndRect = nfDockRect();
+        if (!ndRect) {
+            mcpRevealPaneFor('serial');
+            ndRect = nfDockRect();
+        }
+        if (!ndRect) return { ok: false, error: '没有可用的监视器正文区（请先切到串口分栏页）' };
+        return invoke('nodered_dock', { rect: ndRect, force: true, maxH: NF_MAX_H }).then(function() {
+            nfStartDockSync();
+            return { ok: true, value: { docked: true, rect: ndRect } };
+        }).catch(function(e) {
+            return { ok: false, error: 'Node-RED 停靠失败: ' + String((e && e.message) || e) };
+        });
+    }
+    if (op === 'paneAdd') {
+        if (mcpRevealPaneFor('serial')) { /* 已切回串口页 */ }
+        var beforePanes = Object.keys(monitors);
+        addMonitor();
+        var afterPanes = Object.keys(monitors);
+        var addedPane = afterPanes.filter(function(k) { return beforePanes.indexOf(k) < 0; })[0];
+        if (!addedPane) return { ok: false, error: '没有创建新的串口分栏（当前页面可能不是串口页）' };
+        return { ok: true, value: { pane: addedPane, panes: mcpSerialPanes(), extraCount: extraCount } };
+    }
+    if (op === 'paneRemove') {
+        var rmPane = String(payload.pane || '');
+        if (!rmPane) return { ok: false, invalidParams: true, error: '缺少要移除的分栏 id' };
+        if (rmPane === 'main' || rmPane === 'ble-mon') return { ok: false, error: '不能移除 ' + rmPane + ' 分栏' };
+        var rmMon = monitors[rmPane];
+        if (!rmMon) return { ok: false, notFound: true, error: '没有这个分栏: ' + rmPane };
+        if (rmPane !== 'wsl' && rmPane.indexOf('extra-') !== 0) return { ok: false, error: '只能移除额外串口分栏（extra-*）或 wsl 分栏' };
+        if (rmMon.isConnected) return { ok: false, error: '分栏仍连接着，请先断开连接再移除' };
+        closeMonitor(rmPane);
+        if (monitors[rmPane]) return { ok: false, error: '分栏还在（可能仍处于关闭连接过程中）' };
+        return { ok: true, value: { pane: rmPane, removed: true, panes: mcpSerialPanes() } };
+    }
+    if (op === 'reloadFrontend') {
+        // CLI config set/import：配置已由 CLI 原子写盘，这里只触发同一窗口的页面重载重新初始化。
+        // 不杀进程/不走 dev watcher，因此在 `npm run dev` 下也能真正应用（否则 devUrl 随 watcher 消失）。
+        if (_saveConfigTimer) { clearTimeout(_saveConfigTimer); _saveConfigTimer = null; }
+        _loadingConfig = true;
+        var reloadTok = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+        try { sessionStorage.setItem('__seahiCliReloadToken', reloadTok); } catch (e) {}
+        window.__seahiCliReloadToken = reloadTok;
+        // beforeunload 的保存会用旧的界面状态把 CLI 刚写入的 config 覆盖回去，必须跳过。
+        window.__seahiCliConfigReloading = true;
+        setTimeout(function() { try { window.location.reload(); } catch (e) {} }, 150);
+        return { ok: true, value: { reloading: true, token: reloadTok } };
+    }
+    if (op === 'reloadProbe') {
+        return { ok: true, value: { token: window.__seahiCliReloadToken || '' } };
+    }
+    if (op === 'wslUsbAuto') {
+        if (!payload.vidpid) return { ok: false, invalidParams: true, error: '缺少 vidpid' };
+        toggleAutoMap(String(payload.vidpid), String(payload.port || payload.vidpid), !!payload.on);
+        return { ok: true, value: { vidpid: String(payload.vidpid), port: String(payload.port || payload.vidpid),
+            on: !!payload.on, autoMap: _wslAutoMap } };
+    }
+    if (op === 'paneRename') {
+        var rnMid = mcpSerialResolvePane(payload.pane);
+        if (!rnMid) return { ok: false, notFound: true, error: '没有这个分栏: ' + (payload.pane || '(默认)') };
+        var rnName = String(payload.name || '').trim();
+        if (!rnName) return { ok: false, invalidParams: true, error: '分栏名称不能为空' };
+        if (rnName.length > 40) return { ok: false, invalidParams: true, error: '分栏名称最长 40 字符' };
+        monitors[rnMid].paneName = rnName;
+        var rnEl = document.getElementById('pane-' + rnMid);
+        if (rnEl) { rnEl.title = rnName; rnEl.setAttribute('data-pane-name', rnName); }
+        scheduleConfigSave();
+        return { ok: true, value: { pane: rnMid, name: rnName } };
+    }
+    if (op === 'paneNames') {
+        var pnOut = {};
+        Object.keys(monitors).forEach(function(mid) { if (monitors[mid]) pnOut[mid] = monitors[mid].paneName || ''; });
+        return { ok: true, value: { names: pnOut } };
+    }
     if (op === 'list') {
         var panel = payload.panel, kind = payload.kind, q = payload.query;
         var all = MCP_REGISTRY_LIST.filter(function (e) {
@@ -901,6 +1087,14 @@ function mcpHandleUiCmd(op, payload) {
                         disabledReason: ent.disabledReason(),
                     });
                     continue;
+                }
+                if (op === 'set' && /(^|\.)baudRate$/.test(ent.path)) {
+                    var baudNum = Number(it.value);
+                    if (!isFinite(baudNum) || Math.floor(baudNum) !== baudNum || baudNum < 110 || baudNum > 4000000) {
+                        results.push({ path: ent.path, ok: false, invalidParams: true,
+                            error: '波特率必须是 110..4000000 的整数（当前值未写入）' });
+                        continue;
+                    }
                 }
                 var before = ent.read();
                 var after = ent.write(it.value);
@@ -1115,7 +1309,8 @@ function mcpBleOp(payload) {
     // 纯读状态那几条（state / listDevices / getServices / getOutput / refreshRssi）
     // **不切页**：客户端一 poll 就把用户从别的页面拽走，比看不见更烦人。
     if (action === 'startScan' || action === 'stopScan' || action === 'connect' || action === 'disconnect'
-        || action === 'read' || action === 'write' || action === 'subscribe') {
+        || action === 'read' || action === 'write' || action === 'subscribe'
+        || action === 'readDescriptor' || action === 'writeDescriptor' || action === 'pair') {
         bleEnsurePaneVisible();
     }
 
@@ -1133,6 +1328,50 @@ function mcpBleOp(payload) {
             logCount: (_bleLog || []).length,
             monitorOpen: !!_bleExtraMon,
         } };
+    }
+    if (action === 'pair') {
+        var paAddr = String(payload.addr || '').trim();
+        if (!paAddr) return { ok: false, invalidParams: true, error: '缺少要配对的蓝牙地址 addr' };
+        window.__seahiCliPairAutoAccept = !!payload.autoConfirm;
+        return invoke('ble_pair', { address: paAddr }).then(function(paired) {
+            window.__seahiCliPairAutoAccept = false;
+            return { ok: true, value: { addr: paAddr, paired: !!paired } };
+        }).catch(function(e) {
+            window.__seahiCliPairAutoAccept = false;
+            return { ok: false, error: 'BLE 配对失败: ' + String((e && e.message) || e) };
+        });
+    }
+    if (action === 'adapters') {
+        // CLI 的 BLE 适配器列表：后端真实枚举（与面板首次打开时的来源一致）。
+        return invoke('ble_get_adapters').then(function(list) {
+            return { ok: true, value: Array.isArray(list) ? list : [] };
+        }).catch(function(e) {
+            return { ok: false, error: '读蓝牙适配器失败: ' + String((e && e.message) || e) };
+        });
+    }
+    if (action === 'mtu') {
+        return invoke('ble_get_mtu').then(function(n) {
+            return { ok: true, value: { mtu: n } };
+        }).catch(function(e) {
+            return { ok: false, error: '读 MTU 失败: ' + String((e && e.message) || e) };
+        });
+    }
+    if (action === 'readDescriptor') {
+        return invoke('ble_read_descriptor', { charUuid: payload.char, descUuid: payload.desc }).then(function(bytes) {
+            return { ok: true, value: { char: payload.char, desc: payload.desc, bytes: Array.from(bytes || []) } };
+        }).catch(function(e) {
+            return { ok: false, error: '读描述符失败: ' + String((e && e.message) || e) };
+        });
+    }
+    if (action === 'writeDescriptor') {
+        var wdBytes;
+        try { wdBytes = Array.from(hexToBytes(payload.data)); }
+        catch (e) { return { ok: false, invalidParams: true, error: '写描述符 data 必须是 HEX: ' + String((e && e.message) || e) }; }
+        return invoke('ble_write_descriptor', { charUuid: payload.char, descUuid: payload.desc, data: wdBytes }).then(function() {
+            return { ok: true, value: { char: payload.char, desc: payload.desc, bytes: wdBytes } };
+        }).catch(function(e) {
+            return { ok: false, error: '写描述符失败: ' + String((e && e.message) || e) };
+        });
     }
     if (action === 'listDevices') {
         // 读扫描结果。**不能只读面板缓存** `_bleDevices`：它由面板每 2 秒的轮询刷新，
@@ -2322,4 +2561,3 @@ function mcpLogPush(channel, level, dir, text, bytes, src) {
     });
     mcpLogSchedule();
 }
-

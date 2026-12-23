@@ -141,6 +141,7 @@ function collectConfig() {
             quickCmdsFileEnc:   m.quickCmdsFileEnc || '',
             quickCmdsFileStyle: m.quickCmdsFileStyle || '',
             sendHistory:  m.sendHistory ? m.sendHistory.slice(0, 20) : [],
+            paneName:     m.paneName || '',
             panelHeight:  saved.panelHeight || 0,
             workflows:    m.workflows ? JSON.parse(JSON.stringify(m.workflows)) : [],
         };
@@ -193,6 +194,7 @@ function collectConfigForMonitor(mid) {
         quickCmdsFileEnc:   m.quickCmdsFileEnc || '',
         quickCmdsFileStyle: m.quickCmdsFileStyle || '',
         sendHistory:  m.sendHistory ? m.sendHistory.slice(0, 20) : [],
+        paneName:     m.paneName || '',
         workflows:    m.workflows ? JSON.parse(JSON.stringify(m.workflows)) : [],
     };
 }
@@ -227,6 +229,11 @@ function copyMonitorConfig(srcMid, dstMid, opts) {
 // 将配置应用到指定监视器
 function applyMonitorConfig(mid, mc) {
     if (!mc) return;
+    if (mc.paneName) {
+        monitors[mid].paneName = String(mc.paneName);
+        var pNameEl = document.getElementById('pane-' + mid);
+        if (pNameEl) { pNameEl.title = String(mc.paneName); pNameEl.setAttribute('data-pane-name', String(mc.paneName)); }
+    }
     // 波特率
     var baudInp = document.getElementById(mid + '-baudRate');
     if (baudInp && mc.baud) {

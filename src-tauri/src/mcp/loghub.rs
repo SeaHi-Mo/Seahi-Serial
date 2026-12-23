@@ -1173,8 +1173,10 @@ impl LogHub {
             }
         };
         let n = handles.len();
+        let mut removed = 0usize;
         for ch in handles {
             let mut c = ch.lock().unwrap_or_else(|e| e.into_inner());
+            removed += c.bytes;
             c.lines.clear();
             c.bytes = 0;
             // 丢弃计数也要归零：`log_tail` 用它算 `mayBeIncomplete`，而清空之后缓冲区是
@@ -1182,7 +1184,11 @@ impl LogHub {
             // 再也不传递任何信息（2026-09 审计发现）。
             c.dropped = 0;
         }
-        self.total_bytes.store(0, Ordering::Relaxed);
+        // 只扣掉被清掉的那些通道自己的字节：其它通道还在（例如只 clear mcp 时
+        // serial:main:tx 仍在），不能把全局 total_bytes 直接清零。
+        // 订阅者/界面据此显示的总量必须和 channels[].bytes 之和一致。
+        let cur = self.total_bytes();
+        self.total_bytes.fetch_sub(removed.min(cur), Ordering::Relaxed);
         n
     }
 
@@ -1694,6 +1700,24 @@ mod tests {
         assert_eq!(h.tail("app", None, 10).unwrap()["lines"].as_array().unwrap().len(), 0);
         assert_eq!(h.tail("ui:sys", None, 10).unwrap()["lines"].as_array().unwrap().len(), 0);
         assert_eq!(h.total_bytes(), 0);
+    }
+
+    /// 只清一个通道时，total_bytes 只能扣掉那个通道的字节。
+    /// 回归：之前无条件 store(0) 会让"全部清空"通过，但只清 mcp 后其余通道的字节从总数里消失。
+    #[test]
+    fn clearing_one_channel_subtracts_only_its_bytes_from_total() {
+        let h = fresh();
+        h.set_enabled(true);
+        h.push("app", LEVEL_INFO, DIR_NONE, "aaaa", 4);
+        h.push("serial:main:tx", LEVEL_INFO, DIR_TX, "bbbbbb", 6);
+        let before = h.channels();
+        let other_bytes = before["channels"].as_array().unwrap().iter()
+            .find(|c| c["channel"] == "serial:main:tx").unwrap()["bytes"].as_u64().unwrap() as usize;
+        assert!(other_bytes > 0);
+        assert!(h.total_bytes() > other_bytes);
+        assert_eq!(h.clear(Some("app")), 1);
+        assert_eq!(h.total_bytes(), other_bytes, "其它通道仍在，总量必须只扣 app 的字节");
+        assert_eq!(h.total_bytes(), h.channels()["totalBytes"].as_u64().unwrap() as usize);
     }
 
     /// 清空要把"丢弃账"一起归零：否则 `mayBeIncomplete` 永远是 true，这个标志就废了。
