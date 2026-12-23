@@ -2451,6 +2451,7 @@ impl PortReader {
         let tx_clone = tx.clone();
         let port_for_read = port_arc.clone();
         let hs_for_read = hs.clone();
+        let mid_for_log = mid.clone();
         let mid_for_bridge = mid;
         let read_handle = std::thread::spawn(move || {
             let mut tmp = [0u8; 4096];
@@ -2505,7 +2506,7 @@ impl PortReader {
         let evt_act = evt_clone.clone();
         let act_handle = std::thread::spawn(move || {
             while let Ok((matched_actions, pending, le_bytes, ld)) = act_rx.recv() {
-                execute_workflow_actions_bg(&matched_actions, &pending, &le_bytes, &ld, &port_act, &evt_act);
+                execute_workflow_actions_bg(&matched_actions, &pending, &le_bytes, &ld, &port_act, &evt_act, &mid_for_log);
             }
         });
 
@@ -2873,6 +2874,7 @@ fn execute_workflow_actions_bg(
     ld: &str,
     port_clone: &std::sync::Arc<std::sync::Mutex<Box<dyn SerialPort>>>,
     events_clone: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    monitor_id: &str,
 ) {
     let mut all_sent = Vec::new();
     for actions in matched_actions {
@@ -2951,6 +2953,16 @@ fn execute_workflow_actions_bg(
         // push 是非阻塞的（拿不到通道锁就丢一条并计数），动作线程不会被它拖住。
         crate::mcp::loghub::hub().push(
             "workflow",
+            crate::mcp::loghub::LEVEL_INFO,
+            crate::mcp::loghub::DIR_TX,
+            &msg,
+            msg.len() as u32,
+        );
+        // CLI `workflow events` 读这条 per-pane 日志（非破坏性历史）；
+        // 原来的 events 队列只供前端读一次显示，CLI 不再 drain 它。
+        let per_pane = format!("workflow:{monitor_id}");
+        crate::mcp::loghub::hub().push(
+            &per_pane,
             crate::mcp::loghub::LEVEL_INFO,
             crate::mcp::loghub::DIR_TX,
             &msg,

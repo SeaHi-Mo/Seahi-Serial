@@ -573,7 +573,13 @@ async function sendQcmdItem(mid, gid, idx) {
     var text = qcmdItemText(mid, gid, idx);
     if (!text) return 'empty';
     // 格式由**本条自己的 HEX 使能按钮**决定（见 makeQcmdItem 上方的说明）
-    return sendQcmdPayload(mid, text, qcmdItemHex(qcmdItemAt(mid, gid, idx)));
+    _qcmdLoopInflight[mid] = (_qcmdLoopInflight[mid] || 0) + 1;
+    try {
+        return await sendQcmdPayload(mid, text, qcmdItemHex(qcmdItemAt(mid, gid, idx)));
+    } finally {
+        _qcmdLoopInflight[mid] = Math.max(0, (_qcmdLoopInflight[mid] || 1) - 1);
+        if (!_qcmdLoopInflight[mid]) delete _qcmdLoopInflight[mid];
+    }
 }
 
 /* ===== 循环发送（一条链：组从上到下 → 组内顺序号从小到大，**一条一条来、等它回话**） =====
@@ -598,6 +604,7 @@ async function sendQcmdItem(mid, gid, idx) {
 var _qcmdLoopTimers = {};   // mid → 待执行的 setTimeout id（按监视器各一份）
 var _qcmdLoopBusy = {};     // mid → true = 正在"发出去等回话"（挡住重入：一次只跑一条）
 var _qcmdHsPoll = {};       // mid → 等回话时的轮询 interval id
+var _qcmdLoopInflight = {};  // mid → 正在 await 的 send_data 次数（CLI stop 等它归零再返回）
 
 var QCMD_HS_POLL_MS = 60;        // 问 Rust "这条回话了吗"的间隔
 var QCMD_HS_GRACE_MS = 400;      // 在 Rust 的超时之上再宽限一点（网络/定时器抖动，别抢答）
@@ -933,4 +940,3 @@ function updateQcmdSendBtns(mid, connected) {
         b.disabled = !connected;
     });
 }
-

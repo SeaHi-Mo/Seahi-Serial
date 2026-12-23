@@ -9,6 +9,10 @@
 // CLI 轮询 reloadProbe 直到 token 变化，避免旧页面在 150ms reload 延迟期间先答应 getState 导致假成功。
 try { window.__seahiCliReloadToken = sessionStorage.getItem('__seahiCliReloadToken') || ''; }
 catch (e) { window.__seahiCliReloadToken = ''; }
+// 每次页面脚本重新加载都会生成新的内存 boot id（不持久化）：CLI 用 token+boot 双条件判定
+// 真的是新页面在应答，避免 reloadFrontend 后旧页面在 150ms 延迟里先答到相同 token。
+var _seahiCliPageBoot = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+window.__seahiCliPageBoot = _seahiCliPageBoot;
 var _mcpStatus = null;
 var _mcpConfig = null;
 // 正在发 mcp_set_enabled 的那一小会儿：按钮要禁用，否则连点会陆续发出两条相反的 IPC
@@ -936,6 +940,20 @@ function mcpHandleUiCmd(op, payload) {
         if (monitors[rmPane]) return { ok: false, error: '分栏还在（可能仍处于关闭连接过程中）' };
         return { ok: true, value: { pane: rmPane, removed: true, panes: mcpSerialPanes() } };
     }
+    if (op === 'flushConfig') {
+        // CLI config set/import 写盘前先让页面把当前未落盘的防抖改动保存完，
+        // 避免 CLI 写完后又有一条旧 save_config 把新值覆盖。
+        try {
+            if (_saveConfigTimer) { clearTimeout(_saveConfigTimer); _saveConfigTimer = null; }
+            return invoke('save_config', { configJson: JSON.stringify(collectConfig()) }).then(function() {
+                return { ok: true, value: { flushed: true } };
+            }).catch(function(e) {
+                return { ok: false, error: '保存当前配置失败: ' + String((e && e.message) || e) };
+            });
+        } catch (e) {
+            return { ok: false, error: '读取当前配置失败: ' + String((e && e.message) || e) };
+        }
+    }
     if (op === 'reloadFrontend') {
         // CLI config set/import：配置已由 CLI 原子写盘，这里只触发同一窗口的页面重载重新初始化。
         // 不杀进程/不走 dev watcher，因此在 `npm run dev` 下也能真正应用（否则 devUrl 随 watcher 消失）。
@@ -947,10 +965,10 @@ function mcpHandleUiCmd(op, payload) {
         // beforeunload 的保存会用旧的界面状态把 CLI 刚写入的 config 覆盖回去，必须跳过。
         window.__seahiCliConfigReloading = true;
         setTimeout(function() { try { window.location.reload(); } catch (e) {} }, 150);
-        return { ok: true, value: { reloading: true, token: reloadTok } };
+        return { ok: true, value: { reloading: true, token: reloadTok, boot: _seahiCliPageBoot } };
     }
     if (op === 'reloadProbe') {
-        return { ok: true, value: { token: window.__seahiCliReloadToken || '' } };
+        return { ok: true, value: { token: window.__seahiCliReloadToken || '', boot: _seahiCliPageBoot } };
     }
     if (op === 'wslUsbAuto') {
         if (!payload.vidpid) return { ok: false, invalidParams: true, error: '缺少 vidpid' };
@@ -1332,12 +1350,13 @@ function mcpBleOp(payload) {
     if (action === 'pair') {
         var paAddr = String(payload.addr || '').trim();
         if (!paAddr) return { ok: false, invalidParams: true, error: '缺少要配对的蓝牙地址 addr' };
-        window.__seahiCliPairAutoAccept = !!payload.autoConfirm;
+        var pairTicket = payload.autoConfirm ? { address: paAddr, ticket: Date.now() + ':' + Math.random() } : null;
+        window.__seahiCliPairAutoAccept = pairTicket;
         return invoke('ble_pair', { address: paAddr }).then(function(paired) {
-            window.__seahiCliPairAutoAccept = false;
+            if (window.__seahiCliPairAutoAccept === pairTicket) window.__seahiCliPairAutoAccept = null;
             return { ok: true, value: { addr: paAddr, paired: !!paired } };
         }).catch(function(e) {
-            window.__seahiCliPairAutoAccept = false;
+            if (window.__seahiCliPairAutoAccept === pairTicket) window.__seahiCliPairAutoAccept = null;
             return { ok: false, error: 'BLE 配对失败: ' + String((e && e.message) || e) };
         });
     }
@@ -2233,8 +2252,16 @@ function mcpSerialOp(payload) {
             // 正常路径（echo 开着）记的是 `appendOutput` 算好的精确值，只有补记这一跳用它。
             mcpLogPush(txChans.tx, 'info', 'tx', outputTs(mid) + data, approxBytes, 'ai');
         }
-        return { ok: true, value: { pane: mid, sent: true, mode: mcpSerialState(mid).sendAs,
-                                    bytes: data.length, data: data.slice(0, 200) } };
+        // 回执的 bytes 是实际写入设备的字节数（hex 按 HEX 解析、text 按解析转义+行尾后的 UTF-8 长度）。
+        // 之前直接用 data.length，HEX "30 31" 会误报 5；现在与 sendData 的编码路径一致。
+        var actualMode = mcpSerialState(mid).sendAs;
+        var actualBytes = data.length;
+        try {
+            if (actualMode === 'hex') actualBytes = hexToBytes(data).length;
+            else actualBytes = new TextEncoder().encode(parseEscapes(data) + leStr(mid)).length;
+        } catch (e) { /* sendData 已自行报格式错误；这里只负责回执，保持安全回退 */ }
+        return { ok: true, value: { pane: mid, sent: true, mode: actualMode,
+                                    bytes: actualBytes, data: data.slice(0, 200) } };
     }
     if (action === 'history') {
         var limit = Math.max(1, Math.min(200, parseInt(payload.limit, 10) || 20));
@@ -2288,6 +2315,31 @@ function mcpSerialOp(payload) {
             if (why) return { ok: false, error: why };
         }
         setQcmdLoop(mid, want);
+        if (!want && _qcmdLoopInflight[mid]) {
+            // stop 已把 loop 置 false，但已派发的 send_data 仍可能稍后才落到设备；
+            // CLI 必须等它在途完成后才回 exit0，不能 stop 返回后还看见一条 TX。
+            return new Promise(function(resolve) {
+                var deadline = Date.now() + 5500;
+                var tick = function() {
+                    if (!(_qcmdLoopInflight[mid] > 0)) {
+                        // send_data 已返回还不够：serial tx 的 LogHub 回灌是异步批量，给 flush 一点时间，
+                        // 这样 stop exit0 后立刻 serial read 也不再看到延迟冒出来的那一条。
+                        setTimeout(function() {
+                            resolve({ ok: true, value: { pane: mid, loop: qcmdLoopRunning(mid), planLength: qcmdLoopPlan(mid).length,
+                                changed: true, drained: true } });
+                        }, 350);
+                        return;
+                    }
+                    if (Date.now() >= deadline) {
+                        resolve({ ok: true, value: { pane: mid, loop: qcmdLoopRunning(mid), planLength: qcmdLoopPlan(mid).length,
+                            changed: true, drained: false } });
+                        return;
+                    }
+                    setTimeout(tick, 20);
+                };
+                tick();
+            });
+        }
         return { ok: true, value: { pane: mid, loop: qcmdLoopRunning(mid), planLength: qcmdLoopPlan(mid).length,
                                     changed: true } };
     }

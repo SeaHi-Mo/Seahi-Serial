@@ -7,9 +7,11 @@
 >
 > **当前进度：107 条已完成（103 条原列表 + 4 条 Node-RED flow CRUD），0 条部分完成，0 条未完成。**
 >
-> **2026-12-23 完整功能评审：** 4 名子智能体只读评审发现多个 P1 缺陷和验收证据缺口（`update install` 默认路径未保存、参数/确认门 fail-open、`workflow events` 读共享单消费者队列、config 双写、release 不含 CLI 等）。此前 103/103 是“状态行已有实现和分项测试”的计数，**不代表发布就绪或全部合同验收通过**。详见 [`CLI_FUNCTIONAL_REVIEW_SWOT.md`](./CLI_FUNCTIONAL_REVIEW_SWOT.md)。
+> **2026-12-23 完整功能评审与后续修复：** 4 名子智能体评审发现的 P1 缺陷已在第 42–55 轮逐项修复并复测：`update install` 默认路径、布尔/hex/未知选项解析、`workflow events` 只读 LogHub 历史、config flush/原子写/回滚/跨进程锁、`config import` 校验、控制通道限额、token 文件 ACL、workflow 确认 gate、Node-RED per-instance pending、release 含 `seahi.exe` 等。**报告是评审当日快照；现仍受限的实测项**：BLE with_response / ConfirmOnly 成功路径（硬件无合适特征且 ai-thinker pair status19）、workflow 真实 RX 触发（无回环设备）、同用户进程可读 token 的信任边界。详见 [`CLI_FUNCTIONAL_REVIEW_SWOT.md`](./CLI_FUNCTIONAL_REVIEW_SWOT.md) 及第 48–55 轮测试记录。
 >
-> **前轮 smoke 记录：** 2026-12-23 `npm run dev` 实例 61280 非破坏性 smoke PASS（app info / serial / pane / qcmd / theme / WSL / USB / ADB / BLE / Node-RED / doctor / 窗口 / 文档计数 103 一致）；`cargo test` 309 passed，前端断言 2105 passed。**该 smoke 只覆盖读取/基线状态，不覆盖下述评审发现的缺陷，不代表发布通过。**
+> **前轮 smoke 记录（历史）：** 2026-12-23 `npm run dev` 实例 61280 非破坏性 smoke PASS（app info / serial / pane / qcmd / theme / WSL / USB / ADB / BLE / Node-RED / doctor / 窗口）；当时 `cargo test` 309 passed、前端断言 2105 passed。该次 smoke 只覆盖读取/基线状态，不代表所有合同验收。
+>
+> **release 构建：** 2026-12-23 `cargo build --release --bins` 产出 seahi.exe + seahi-serial.exe；release 实例 68624 的 CLI smoke 经子智能体 PASS；installer.iss 已加入 seahi.exe，但本机无 ISCC，未生成安装包。版本已同步为 **0.7.0**；最终 `cargo test` 318 passed（main 312 + seahi 6）+ 1 ignored，前端断言 2105 passed。
 >
 > 独立子智能体测试记录：[`doc/CLI_TEST_LOG.md`](./CLI_TEST_LOG.md)（实例 / 串口 / qcmd / workflow / 日志 / UI）。
 
@@ -58,10 +60,10 @@
 | ✅ 已完成 | `seahi serial ports` | 通过当前实例列出本机 COM 口 |
 | ✅ 已完成 | `seahi serial panes` | 列出所有分栏（serial / WSL）及状态 |
 | ✅ 已完成 | `seahi serial state <pane>` | 端口、波特率、帧格式、DTR/RTS、显示开关、是否连接 |
-| ✅ 已完成 | `seahi serial open <pane> [--port] [--baud]` | 打开监控（在窗口上点开始并轮询确认） |
+| ✅ 已完成 | `seahi serial open <pane> [--port] [--baud]` | 打开监控（在窗口上点开始并轮询确认）；补测：已连接时传不同 port/baud 现 exit4 invalid_params 要求先 close（不再静默忽略）；同参数再开 changed:false |
 | ✅ 已完成 | `seahi serial close <pane>` | 停止监控 |
 | ✅ 已完成 | `seahi serial set <pane> ...` | 波特率、数据位/停止位/校验、行尾、显示模式、回显、时间戳、行号、自动滚动、自动重连、终端模式、行缓冲、DTR/RTS |
-| ✅ 已完成 | `seahi serial send <pane> <data> [--hex] [--line-ending]` | 发送数据（通过发送框） |
+| ✅ 已完成 | `seahi serial send <pane> <data> [--hex] [--line-ending]` | 发送数据（通过发送框）；`--hex 30 31`/`41 42 --hex` 正确发 HEX；未知选项 exit2 不调 RPC；补测 B1：`bytes` 现按实际编码（hex "30 31"→2；text "hi"+crlf→4），tx 日志一致 |
 | ✅ 已完成 | `seahi serial read <pane> [--direction] [--lines] [--since <seq>] [--wait <ms>] [--follow]` | 读取收发记录；`--follow` 按每通道 seq 增量跟随 |
 | ✅ 已完成 | `seahi serial history <pane> [--limit <n>]` | 发送历史 |
 | ✅ 已完成 | `seahi serial clear <pane>` | 清空输出区及会话日志缓存 |
@@ -71,11 +73,11 @@
 | 状态 | 命令 | 作用 |
 |---|---|---|
 | ✅ 已完成 | `seahi qcmd list <pane>` | 列出循环组与指令 |
-| ✅ 已完成 | `seahi qcmd add <pane> ...` | 添加指令（可指定已有组，支持 value/seq/timeout-ms/hex） |
+| ✅ 已完成 | `seahi qcmd add <pane> ...` | 添加指令（可指定已有组，支持 value/seq/timeout-ms/hex）；补测发现的省略 --group exit4 `group 不认得` 已修（默认组 0）；加/不加 group 均用 `--hex on` 成功 true，移除后 qcmd 基线一致 |
 | ✅ 已完成 | `seahi qcmd update <pane> <index> ...` | 修改指令 |
 | ✅ 已完成 | `seahi qcmd remove <pane> <index>` | 删除指令 |
 | ✅ 已完成 | `seahi qcmd run <pane> <index>` | 执行指定条目 |
-| ✅ 已完成 | `seahi qcmd loop <pane> start / stop` | 启停整条循环链（已知停止后可能还有一拍已发出的发送，见测试记录） |
+| ✅ 已完成 | `seahi qcmd loop <pane> start / stop` | 启停整条循环链；补修 stop：等 send_data in-flight 归零 +350ms 日志 flush 后 ack（drained:true）；子智能体复测 stop 返回后 tx count 稳定，不再 +1 |
 | ✅ 已完成 | `seahi qcmd file mount <pane> <file>` / `reload <pane>` / `unmount <pane>` | 外部指令文件挂载/重载/断开；路径由 CLI 显式给出并记入后端 allowlist；重复挂载/缺文件/缺分栏有明确错误；unmount 列表保留配置 |
 | ✅ 已完成 | `seahi qcmd export <pane> <file>` | 导出与界面相同格式的副本（含自带说明注释；不改挂载/列表） |
 | ✅ 已完成 | `seahi workflow list <pane>` | 列出自动化规则 |
@@ -84,7 +86,7 @@
 | ✅ 已完成 | `seahi workflow remove <pane> <id>` | 删除规则 |
 | ✅ 已完成 | `seahi workflow run <pane> <id> --yes` | 启动规则（危险；无 `--yes` 拒绝执行） |
 | ✅ 已完成 | `seahi workflow stop <pane> <id>` | 停止规则 |
-| ✅ 已完成 | `seahi workflow events <pane>` | 查看规则触发记录（空事件路径已测；真实 RX 触发未测） |
+| ✅ 已完成 | `seahi workflow events <pane>` | 改读 LogHub 的 per-pane 追加日志（只读，不再 drain 前端单消费者队列）；空历史连续查询两次一致 exit0；真实 RX 触发仍未测 |
 
 ## WSL
 
@@ -156,9 +158,9 @@ BLE OTA 不进入当前列表：界面入口仍被总开关隐藏，与“操作
 | 状态 | 命令 | 作用 |
 |---|---|---|
 | ✅ 已完成 | `seahi config get [key]` | 读 config.json（整份或点路径键）；`--json` 带 exists 包装 |
-| ✅ 已完成 | `seahi config set <key> <value>` | 改已有点路径键（值先按 JSON 解析，否则字符串）；写盘后**页内重载**生效，同 PID 不重启；实测 theme light→dark、数字保持数值型 |
+| ✅ 已完成 | `seahi config set <key> <value>` | 改已有点路径键；写前 `flushConfig` 晾干 UI 防抖保存、临时文件+原子 rename、reload 失败/20s 超时回滚原文件；reloadProbe 加 boot 代际；新增 `config.cli.lock` 跨进程写锁（20s 等锁/60s 陈旧锁），子智能体并行两 CLI 实测两改动都保留、锁占用超时 exit4 不写盘 |
 | ✅ 已完成 | `seahi config export <file>` | 把当前 config.json 以 pretty JSON 导出（字段与 config get 一致） |
-| ✅ 已完成 | `seahi config import <file>` | 导入 JSON 对象配置（写盘后页内重载）；无效 JSON/数组/缺文件在写盘前 exit1，不动实例；导出→导入往返一致 |
+| ✅ 已完成 | `seahi config import <file>` | 导入 JSON 对象配置（写盘后页内重载）；无效 JSON/数组/缺文件在写盘前 exit1；新增结构/范围校验：extraCount/wslExtraCount≤64、monitors≤64对象、baud 110..4000000、windowWidth/Height整数、theme字符串，坏配置 exit1 不写盘/不 reload（子智能体 7/7 PASS）；导出→导入往返一致 |
 | ✅ 已完成 | `seahi config backup` | 把 config.json 备份到 config.json.bak，返回 path/bytes |
 | ✅ 已完成 | `seahi theme get` | 读取主题（theme/themeStyle） |
 | ✅ 已完成 | `seahi theme set <style> [--mode dark|light]` | 设置主题风格/深浅；写回有约 0.6s 防抖 |
@@ -179,11 +181,11 @@ BLE OTA 不进入当前列表：界面入口仍被总开关隐藏，与“操作
 | 状态 | 命令 | 作用 |
 |---|---|---|
 | ✅ 已完成 | `seahi update check` | 检查 GitHub 最新版（has_update/latest/current/arch/download_url） |
-| ✅ 已完成 | `seahi update download [--force]` | 有更新→后端 download_update（校验）；无更新 exit4 no_update；`--force` 下载当前最新同架构资产（实测 44,486,061B x64 Setup，SHA256 与 GitHub digest 一致，4.3–4.7s 成功；偶发网络失败可重试）；未知选项现 exit2 不调用下载 |
-| ✅ 已完成 | `seahi update install [file]` | 默认最近下载路径，或显式 file；调用真实 install_update（受控目录/扩展名校验）；用受控目录内无害 stub exe 实测：exit0→安装器启动→应用约300ms后退出、stub marker 新写入；外部路径/错误扩展名 exit4；无路径 exit2 |
+| ✅ 已完成 | `seahi update download [--force]` | 有更新→后端 download_update（校验）；无更新 exit4 no_update；`--force` 下载当前最新同架构资产（实测 44,486,061B x64 Setup，SHA256 与 GitHub digest 一致，4.3–4.7s 成功；偶发网络失败可重试）；未知选项现 exit2 不调用下载；补测 `--force=false` 现正确按 false 处理 exit4 no_update 不下载 |
+| ✅ 已完成 | `seahi update install [file]` | 默认最近下载路径，或显式 file；评审发现默认路径曾未保存（写盘误放在 log cache list 分支）——已修到 update download 成功分支并子智能体复测：state 内容==返回 path，无参 install 用无害 stub exit0→marker→应用约300ms退出；显式 file、外部路径/错误扩展名 exit4、无路径 exit2 仍正常 |
 | ✅ 已完成 | `seahi nodered status` / `open` / `hide` | 状态(state/docked/alive/url)、打开 Node-RED 编辑器画布、隐藏；open 会等窗口真正可见后返回；幂等 |
 | ✅ 已完成 | `seahi nodered dock` / `undock`（别名 `attach` / `detach`） | 停靠（粘回主窗口）/脱离（浮动）(真实窗口：嵌入时 Node-RED 顶层窗口消失、主窗口几何不动；undock 回原浮动位置；重复/隐藏后可 dock)；2026-12-23 新别名复测：detach 64ms docked:false，attach 64ms docked:true，undock 64ms，dock 60ms；`open` 1613ms 后 state open（真实画布窗口可见） |
-| ✅ 已完成 | `seahi nodered flows export <file>` / `import <file>` | 导出 admin `/flows` v2 为 JSON 数组（4 节点/6900B）；import 只**暂存**到 appdata `nodered-pending-flows.json`（校验节点 id/type）；import 不应用直到 deploy |
+| ✅ 已完成 | `seahi nodered flows export <file>` / `import <file>` | 导出 admin `/flows` v2 为 JSON 数组（4 节点/6900B）；import 只**暂存**到 per-instance `nodered-pending-flows-<pid>.json`（校验节点 id/type）；import 不应用直到 deploy；补测 B7：pending/ deploy 同内容均成功、final flows 同 baseline |
 | ✅ 已完成 | `seahi nodered deploy` | 部署暂存（无暂存则重部署当前 flows）→ Node-RED `/flows` v2 full；成功删暂存；响应 flowsCount/status/rev/source；同内容重部署 rev 不涨（Node-RED 行为） |
 | ✅ 已完成 | `seahi nodered flow get <id>` | Node-RED 5 `GET /flow/:id`：读单个 flow（tab）及节点（现有 tab 3 节点，exit0 33ms）；`global` 可读（exit0）。不存在 → exit4 nodered_not_found；非法 id → exit4 invalid_params |
 | ✅ 已完成 | `seahi nodered flow create <file>` | `POST /flow`：按 JSON 文件新增单个 flow；服务器分配新 id（与输入 id 不同）并把节点 z 改到新 id；exit0 35ms，`{created,id,label,nodeCount,status:200}`；导出确认新增 tab。缺 nodes exit4，坏 JSON/缺文件 exit1 |

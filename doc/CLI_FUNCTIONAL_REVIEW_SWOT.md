@@ -6,6 +6,14 @@
 - **方法：** 4 名独立子智能体只读评审文档与源码；未在评审中启动实例、执行写命令或修改代码。主智能体负责去重、归并和优先级判定。文中“代码确认”指静态控制流/数据流可核对，不等于本轮已在真实例复现。
 
 > **后续更新（2026-12-23 第四十一轮）：** 已按评审后的新需求接入 Node-RED 5 `/flow` 级 CRUD：`nodered flow get/create/update/delete`（另有 `attach`/`detach` 别名），由 `cli-tester-1` 在 dev 71704 实测 PASS，4 条新状态行 ✅；导出 flows 最终逐字节恢复基线。本报告是关于评审时工作树的快照：其中“只接 `/flows`、无 flow 级 CRUD”的缺口已部分变化，其余 P1/安全/测试问题仍未修。
+>
+> **补充测试后的已修项（第四十二至四十四轮）：** `update install` 默认路径状态写入位置已修并经子智能体实测 PASS；`--yes=false`/`--confirm=false`/`--force=false` 布尔语义已修，`--hex 30 31` 不再吞数据；`serial read --follow=false` 正常；`qcmd add` 省略 `--group` 现在默认组 0；`serial send` 未知选项（如 --dry-run）现在 exit2 在 RPC 前拒绝。仍有：`serial send.bytes` 为原文字符串长度（"30 31"=5）而非实际 2 字节；未知选项的全局统一拒绝仍未做（只修了 serial send 等）；其余安全/一致性/测试问题同本报告。
+>
+> **继续修复（第四十五至四十六轮，均有独立子智能体复测）：** `serial send.bytes` 改按实际编码算（hex 30 31→2，text hi+crlf→4）；`serial open` 已连接时新 port/baud 冲突 exit4（不再静默忽略）；`workflow.events` 改读 LogHub per-pane 只读历史（不 drain 前端队列，真实 RX 触发仍未测）；`config set/import` 加 flushConfig、原子写、reload 失败/超时回滚及 reloadProbe boot 代际；`ble cts` 仅允许 ASCII hex（emoji exit4 不 panic）；BLE pair auto-accept 改 per-address 一次性 ticket；陈旧 default 自动回退/清理；LogHub total 同锁会计；控制通道 64KiB 请求上限 + 32 连接上限；qcmd stop 等 in-flight 归零+350ms log flush（复测 tx count 稳定）；Node-RED pending 按实例分文件；installer 加 `seahi.exe`；serial send 未知选项拒绝。
+>
+> **后续补充（第四十八至四十九轮）：** 未知选项拒绝已扩到全部主要家族（serial/qcmd/workflow/log/ui/theme/config/instance/wsl/adb/ble/update/nodered），子智能体 D/D2 通过；parser 6 条单测；release 二进制与 release 实例 smoke PASS；`config import` 已加结构/范围校验（extraCount≤64、monitors≤64/对象、baud 110..4000000、window 整数、theme 字符串），7/7 坏配置 exit1 不改盘，回滚保护在一场 stale CLI 事故中实测生效。
+>
+> **仍待处理：** `serial read` 合并截断游标修复未真机测试；BLE `pair --yes` ConfirmOnly 与 write with_response 未实测；多实例 config writer 未完成；token 文件 DACL/明文、危险确认下沉、自动化测试补充等仍在。本报告是评审快照，以上仅列后续已改项。
 
 ## 一页结论
 

@@ -957,8 +957,11 @@ function blePairPrompt(kind) {
 
 function showBlePairDialog(p) {
     p = p || {};
-    if (window.__seahiCliPairAutoAccept && p.kind === 'confirm') {
+    var pairTicket = window.__seahiCliPairAutoAccept;
+    if (pairTicket && pairTicket.address === p.address && p.kind === 'confirm') {
         // CLI ble pair --yes 明确表示同意配对；ConfirmOnly 请求由这里代为确认。
+        // 一次性票：只自动确认此次 CLI 指定地址的一个请求，不残留给后续普通配对弹窗。
+        window.__seahiCliPairAutoAccept = null;
         logBle('[配对] CLI --yes 自动确认 confirm 请求');
         invoke('ble_pair_respond', { accept: true, pin: '' }).catch(function(e) {
             console.warn('[配对] CLI 自动确认失败:', e);

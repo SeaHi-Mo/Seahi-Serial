@@ -2,7 +2,7 @@
 ; 使用 Inno Setup Compiler (ISCC) 编译此脚本生成安装程序
 
 #define MyAppName "Seahi Serial"
-#define MyAppVersion "0.6.5"
+#define MyAppVersion "0.7.0"
 #define MyAppPublisher "SeaHi"
 #define MyAppExeName "seahi-serial.exe"
 #define MyAppDescription "串口调试器 - Tauri 2 桌面应用"
@@ -119,6 +119,8 @@ Name: "add_adb_path"; Description: "将 ADB 工具(platform-tools)添加至系�
 [Files]
 ; 主程序 - 使用 Tauri 内嵌的 WebView2，无需额外 DLL
 Source: "{#MainExeDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+; 独立 CLI（和主程序同目录；seahi start 也按同目录找主程序）。发布构建必须同时产出该二进制。
+Source: "{#MainExeDir}\seahi.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Node-RED 运行时（node.exe + 依赖树 + settings.js + 本地节点）—— 应用内嵌编辑器的侧车。
 ; ⚠️ 路径必须是 {app}\resources\node-red：Rust 侧用 BaseDirectory::Resource 找它，Windows 上就是 exe 同级的 resources\。
 ; ⚠️ 这份目录由 `npm run prep:nodered` 生成，**打包前必须先跑**，否则安装出来的程序会报「缺少 node.exe」。

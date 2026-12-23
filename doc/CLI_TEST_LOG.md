@@ -1032,3 +1032,144 @@ CLI 新增 `nodered flow get|create|update|delete`；另加 `nodered attach`=`do
 - 最终 flows export 4 nodes 6900B sha `4c561a88…a8e3279` 与 baseline 逐字节/canonical identical（ids 同基线，rev 回 `9dc06be0…`）；pending 不存在，temp 清理。
   最终 Node-RED hidden/docked:true/alive:true；71704 可见 responding；安装版 80464 alive/Responding（旧 52088 已被用户换掉）。
 - 说明：这 4 个 flow CRUD 只测 JSON/HTTP 层成功路径与错误路径；未检验更新画布上立即可视、未改 Node-RED UI 内部；此前功能评审的 P1（安全/确认/测试等）仍未修。
+
+## 2026-12-23 · 第四十二轮（补充测试 A：update install 默认路径修复 + 复现评审参数缺陷）
+**测试者：** `cli-tester-1`；dev 63536；安装版 80464/52088 均已被用户关闭（未触碰）。
+
+**修：** 把 `cli-update-last-path.txt` 的写盘从误放的 `log cache list` 分支移到 `update download` 成功分支。
+
+- 初测网络 403 rate limit（200ms exit4，remaining 0），等 reset 后重试 exit0 5274ms，下载 44,486,061B sha aebb…e8d838；state 文件出现且内容 == 返回 path（86B 路径）；63536 alive。
+- **默认路径成功链 PASS：** 把 state 内容换成无害 stub 路径后 `seahi update install`（无 file）exit0 340ms → 启动提示，marker 新写入，63536 约 300ms 后退出；`instance list` 空；没运行真安装器。测后 state/stub/marker/installer/备份全部清理，52088/80464 不存在。
+- **评审参数问题复现（当时 FAIL）：**
+  - `update download --force=false --json` → exit0 3685ms、`forced:true`、installer mtime 改了：false 被当 true 并实际重下载。
+  - `workflow run main 9999 --yes=false` → exit4 not_found（进 RPC）；无 flag → exit2 危险提示。说明 false 被当确认。
+  - `serial send main AT --dry-run`（未连接）→ exit4 ui_error 未连接（进 RPC），不是 exit2 未知选项；未发送（tx 0）。
+  - `serial open main` 后 `serial send main --hex 30 31 --json` → exit0 `data:"31"` bytes2，tx 仅 `HEX: 31`：`--hex` 吞了 30，只发 31。随后 close 恢复。
+- 说明：这些 FAIL 与四角色评审的静态发现一致，已作为后续修复的测试依据。
+
+## 2026-12-23 · 第四十三轮（补充测试 A2：boolean/hex 解析修复复测）
+**测试者：** `cli-tester-1`；dev **29560**（`npm run dev`）。
+**修：** `split_opts` 对布尔 flag（yes/confirm/force/follow/regex/case-sensitive/direct/hex）的后继 token 仅在它是布尔字面量（on/off/true/false/0/1/yes/no）时才当值；等号写法保留值。新增 `HashMap.flag()`（parse_switch）替换所有布尔 contains_key。
+**结果：**
+- `workflow run main 9999 --yes=false` → exit2 88ms 危险确认提示（修复）；`--confirm=false`/`--confirm false`/`--yes=0` 均 exit2；--yes=true/1 到 RPC → exit4 not_found（安全，9999 不存在）。✅
+- `update download --force=false --json` → exit4 1894ms `[no_update]`；state 仍不存在、download dir 3 个原文件不变（不下载）。✅
+- `serial open main` 后 `serial send main --hex 30 31 --json` exit0 → `data:"30 31"`, mode hex, tx `HEX: 30 31`；`serial send main 41 42 --hex --json` → tx seq2 `HEX: 41 42`；serial close 恢复 disconnected。**hex 修复 PASS。** nit：返回 `bytes:5` 是原文字符串长度（"30 31"），不是实际 2 字节（既有语义）。
+- `serial read main --follow=false --lines 1` exit0 1651ms 立即返回（不再真 follow）。✅
+- qcmd 回归：`qcmd add main --value "41 42" --hex on --seq 0 --timeout-ms 0` **不带 --group → exit4 `group 不认得`**（单独问题）；加 `--group 0` exit0 → 新 item hex=true；remove 后 qcmd 2 items raw 等于 baseline。结论：--hex on 修复有效，但 qcmd add 省略 group 的既有默认缺失仍待修。
+- 旧 FAIL：`serial send main AT --dry-run` 仍 exit4 ui_error（进 RPC 未被拒；未发送），未知选项全局拒绝仍未修。
+- final：29560 visible/responding，main disconnected 115200/COM1，qcmd 2 items restored，workflow 0 rules，update state 不存在，temp 干净。
+
+## 2026-12-23 · 第四十四轮（补充测试 A3：qcmd 默认组 + serial send 未知选项）
+**测试者：** `cli-tester-1`；dev **70864**（watcher 重启）。
+**修：** `cmd_qcmd_add` 无 `--group` 默认 `group=0`；`cmd_serial_send` 仅允许 `--hex`/`--line-ending`，其它选项 exit2 在 RPC 前拒绝。
+**结果 PASS：**
+- 基线 qcmd 2 items。`qcmd add main --value "41 42" --hex on --seq 0 --timeout-ms 0`（不带 --group）→ exit0 3271ms `{group:"循环 1",groupIndex:0,index:2,itemIndex:2,applied:["value","seq","timeoutMs","hex"]}`；list 3 items，新 index2 hex=true seq0 timeout0。`qcmd remove main 2 --json` → exit0 3267ms，remaining 2，raw 同 baseline。✅
+- `serial send main AT --dry-run` disconnected → exit2 69ms `未知选项 --dry-run（serial send 支持 --hex / --line-ending）`；前后 isConnected=false、outputBytes=0、tx0 无发送。✅
+- 回归：`serial open main` (3422ms) → `serial send main --hex 30 31 --json` exit0 3269ms data"30 31" → tx `HEX: 30 31` → close 3443ms disconnected。✅
+- 最终：only 70864 alive/responding；qcmd baseline 2 items；52088/80464 false；serial state COM1/115200 恢复，output 中留一条测试发送（正常）。`serial send.bytes` 仍 5（raw string 长）nit。
+
+## 2026-12-23 · 第四十五轮（修一批“未修”后子智能体补充测试 B）
+**测试者：** `cli-tester-1`；dev **79424**。
+**本轮代码：** serial send.bytes 改按实际编码算；serial open 已连接新 port/baud 冲突报错；workflow.events 改读 LogHub per-pane 日志（不碰前端队列）；
+config set/import 前 `flushConfig` + 临时文件原子替换 + reload 失败/超时尝试回滚；`ble cts` 只接受 ASCII hex（修 emoji 字节切片 panic）；
+BLE pair 自动确认改 per-address 一次性 ticket 且按对象身份清理；陈旧 default 自动清除/回退；LogHub total 与 channel 同锁会计；
+控制通道 64KiB 请求上限 + 32 连接上限；qcmd stop 等在途；Node-RED pending 改 per-instance 文件；installer 加 `seahi.exe`；serial send 未知选项拒绝。
+**实测：**
+- B1 PASS：`serial send main --hex 30 31 --json` → exit0 23ms 终于 `bytes:2`（之前5）data"30 31"、tx `HEX: 30 31`；text `hi` → bytes4（＋crlf），tx "hi\r\n"。close 复原。
+- B2 PASS：已连 COM1/115200 时 `serial open main --port COM9 --baud 9600` → exit4 46ms invalid_params “…请先 serial close（请求 COM9 未生效）”，state 仍 COM1/115200；同参数 open → exit0 changed:false。
+- B4 主流程 PASS：`ui set baud 57600` 后立刻 `config set windowWidth 2560` → 返回后 state/config baud 仍 57600，1.5s 后同。但**额外探针发现继发回归**：`config set` 仅 31ms 便 `reloaded:true`，马上 `ui set baud 57600` 1.3s 后又被旧页面 reload 回 115200；原因是 reloadProbe 在旧页面看到同一 reloadToken 就假成功（缺新页面代际）。
+- B5 PASS：`ble cts "😀"` → exit4 76ms invalid_params，未崩；正常 CTS 样本 exit0 29ms 解码正确。
+- B6 PASS（仅空历史）：`workflow events main --json` 连续两次 exit0 20/22ms，均 `{count:0,dropped:0,events:[],mayBeIncomplete:false}`，不再 drain 队列；真实 RX 触发仍未实测（workflow list count0）。
+- B7 PASS：`nodered flows import` 写 `%APPDATA%\seahi-serial\nodered-pending-flows-79424.json`（6900B同sha），无全局 pending；deploy 同内容 exit0 49ms，pending 删除，flows 6900B sha 4c561a88… 复 baseline。per-instance pending 生效。
+- B8 PASS：`ui page wsl --json` → visible.wsl true；`ui page serial` 恢复，无崩溃；最终 serial 页/main only。
+- **B3 FAIL（按 loghub 计数标准）**：每轮 start→约40ms→stop；stop exit0 后读 tx count 立即 vs 300ms 后者多 +1（5/5）。但 `serial state` 的 outputBytes/outputLines 在 stop 返回时已增加，说明发送已完成、只是 LogHub 前端 batch flush 延迟约 200ms；不像是 stop 后还有第二拍。需要让 stop ack 等 LogHub flush 或修测试口径。
+- 最终：79424 alive/responding；serial disconnected COM1/115200；qcmd 2 baseline/loop off；Node-RED flows baseline/pending none；temp clean。
+
+## 2026-12-23 · 第四十六轮（B2：reload boot 代际 + qcmd stop 等日志 flush 复测）
+**测试者：** `cli-tester-1`；dev **57164**（rebuild 后）。
+**修：**
+- 页面每次加载生成 `_seahiCliPageBoot`（不持久化），`reloadFrontend`/`reloadProbe` 带 `{token,boot}`；CLI 需 token==newReloadToken 且 boot != oldBoot 才算 reload 完成。
+- quickLoop stop：等 `_qcmdLoopInflight` 归零后再多等 350ms（LogHub batch flush），server timeout quickLoop 8000ms；返回含 drained。
+**结果 PASS：**
+- `--json config set windowWidth 2560` → exit0 **2464ms**（不再30ms假成功）；立刻 `ui set baud 57600` 后等 1300ms → state/config baud 仍 57600；恢复 `ui set baud 115200` 后 1300ms → 115200，config windowWidth2560/theme dark，reload 无超时。✅
+- qcmd stop：open main 1025ms；3 次标准（打 start 40ms）stop 834ms×3 无 drained，但 tx count stop 返回即稳定（0→4→4，4→8→8，8→11→11，过300ms delta0）。相移 100ms 命中在途 → `{changed:true,drained:true,loop:false}` stop1224ms；tx 26→31→31，delta0。证明修复有效。✅
+- 最终：57164 alive/responding；serial disconnected COM1/115200，qcmd baseline 2/loop off，config baud115200/windowWidth2560/theme dark。
+
+## 2026-12-23 · 第四十七轮（parser 回归单测 + release 构建 smoke）
+**实现：** `seahi.rs` 加 `#[cfg(test)] mod cli_parse_tests` 5 条表驱动单测：`--yes=false`/`--force=false` 不是 true；`--hex 30 31` 不吞数据；`--hex off` 仍消费；`--follow main` 不吞 main；`--lines 20` 仍消费值。`cargo test` 合计 **314 passed（309 main + 5 seahi bin）/ 0 failed / 1 ignored**。前端断言 2105 passed。
+**release：** `cargo build --release --bins` 完成，产出 `src-tauri\target\release\seahi.exe`（1,121,792B mtime 16:19:45）与 `seahi-serial.exe`（19,973,632B，16:20:16）；installer.iss 已加 Source seahi.exe（ISCC 未安装，未生成安装包）。release `seahi start --label release-smoke` 启动 release 实例 **68624**，`cli-tester-1` 实测 PASS：help/version exit0；instance list profile release；app info release/0.6.5/x86_64/windows；serial ports 2；doctor exit0/存活1；theme dark/default；nodered status alive/closed；nodered flow get baseline id exit0（17ms）；窗口 visible/responding；release seahi instance stop exit0 957ms，list []、无 seahi-serial 残留。未跑 `npm run build`/安装器（无 ISCC），未触碰无关 installed-app node-red 进程。
+
+## 2026-12-23 · 第四十八轮（未知选项统一拒绝扩展 + 子智能体 D/D2）
+**实现：** seahi.rs 加 `reject_unknown_options`；已在 serial open/read、qcmd loop/run/remove/export/file、workflow remove/run/events、log tail/search/clear/export、ui、theme set、config、instance stop/restart 生效（D PASS）；随后扩展到 wsl 顶层（usb attach 允许 --distro）、adb devices/tool/shell open(--serial)/read、ble 全域（limit/offset/since/direct/yes/format/line-ending/write-type）、update（download --force；其余无选项）、nodered 顶层（D2 PASS）。
+**测试 D（dev 37096）成功：** 15 类 `--bogus` 全部 exit2 18–62ms、无 RPC/状态变化（含 log clear 未清、qcmd run 未发、serial open 未开、instance stop --bogus 未停）；合法 `log tail --lines 2`、`ui list --limit 1`、`serial read --lines 1`、`qcmd list`、`workflow list`、`instance list` exit0。无效风格名 `theme set dark --mode dark` exit2 style 错误（help 首位是 style；有效 `theme set default --mode dark` exit0）。当时 ble/wsl/adb/update/nodered 仍忽略 --bogus。
+**测试 D2（dev 75040）成功：** `ble state/devices --bogus`、`wsl distros/usb list --bogus`、`adb devices --bogus`、`adb shell open/read --bogus`、`update check --bogus`、`nodered status/open --bogus` 均 exit2 18–61ms；无副作用（BLE 未扫、ADB shell 未开、Node-RED 仍 closed）。合法 `ble state --json`、`ble devices --limit 3`、`ble output --limit 1`、`wsl distros`、`wsl usb list`、`adb devices`、`adb tool status`、`adb shell read --lines 1`（合法解析但无 shell → exit4 invalid_params 缺 adb:rx 通道，预期）、`update check`、`nodered status` 全部解析正常。
+**观察：** 第一次 `wsl usb list --json` 暂时漏 5-4（仅5-1/6-1，exit0），立即重查恢复 3 台并后续稳定；`usbipd list` 一直 5-4 Shared。记录为 USB provider 瞬时 one-off，不是选项问题。
+**Final：** 75040 alive/responding；BLE disconnected/scan false、ADB shell closed、Node-RED closed、serial baseline；文档/代码改动未提交。
+
+## 2026-12-23 · 第四十九轮（config import 结构与范围校验）
+**实现：** seahi.rs 新增 `validate_config_import`（单测 1 条）：extraCount/wslExtraCount 必须非负整数且 ≤64；monitors 必须对象、≤64 项、每项对象、baud 110..4000000（数字/数字字符串）；windowWidth/Height 整数；theme 字符串。import 在解析后、flush/写盘前校验，失败 exit1 不写盘。
+**过程事件：** 首测时 `target\debug\seahi.exe` 是 stale（源码 16:30:16，新编译后 CLI 才生效）；旧 CLI 放过 `{"version":2,"extraCount":100000}` 写盘并 reload，UI 进入 list_ports 卡顿，20s 超时后 CLI 自动回滚原配置（export hash 确认恢复）——回滚保护实测生效。重启得到的 84028 因为 npm run dev 已退、无 devUrl 而 UI 空白（Responder 仍 true）；停掉并重新 `npm run dev` → 77460 健康。
+**E 复测（77460，重编译 CLI 16:34:12）PASS：**
+- baseline config 3969B sha `24bdd8f5…4c6c96`，theme dark/baud115200/windowWidth2560/windowHeight1439/extraCount0/version2。
+- 7 个坏配置全部 exit1 25–68ms，`导入配置校验失败: …`，不 flush/不 reload：extraCount=100000（>64）、extraCount=-1、monitors:"oops"、monitors.main.baud=999999999、baud:"abc"、windowWidth:"wide"、theme:123。之后 config export SHA 完全相同，ui state 19ms dark、serial state baud115200 disconnected。
+- 合法 baseline import exit0 293ms `{reloaded:true}`，同 PID 77460，UI 20ms 正常，post export SHA 同 baseline。
+- Final 77460 alive/responding；temp 清理。`cargo test`: seahi 6 passed + main 309 passed / 1 ignored。
+
+## 2026-12-23 · 第五十轮（控制通道资源上限 + LogHub 并发计数）
+**实现：** cli_control 鉴权前 `take(64KiB+1).read_until` 超限回 `request_too_large`；accept active 计数上限32回 `busy`；LogHub 加并发 push/clear 5000 次回归单测 total==channels bytes 之和。
+**F 实测（dev 85804，cli-tester-1）PASS：**
+- baseline app info/instance list 正常（port 56635 / tokenLen32，未输出 token）。
+- 未鉴权 TcpClient 发 70,000B 无换行+shutdown → **4ms** 后 EOF 前读到 81B JSON `{"code":"request_too_large","error":"CLI 请求超过 64 KiB 上限","ok":false}`；之后 app info 27ms/instance list 17ms 正常，85804 未受影响。
+- 打开 32 条空闲 TcpClient（12ms，0 early close），第33条 0ms 连接 → 5ms 读到 EOF/69B `{"code":"busy","error":"CLI 控制通道连接数已满","ok":false}`。关闭全部33条等1.5s → instance list/app info 正常，active计数已减。
+- 合法 57B ping 正常 13ms（220B response，不含 token）；final theme dark、serial disconnected COM1/115200，85804 alive/responding。无临时文件。
+**cargo test：** 新增 `concurrent_push_and_clear_keep_total_equal_to_channel_sum` PASS；全量合计 **6 passed（seahi）+ 310 passed（main）/ 0 failed / 1 ignored**。dev 85804 已关闭清理。
+
+## 2026-12-23 · 第五十一轮（serial read 合并截断游标：抽纯函数 + 2 条回归单测）
+**实现：** `serial_read_via_loghub` 里 inline 的 "合并后截断→有行被截掉的通道 nextSinceSeq 退到第一条被截掉前并标 truncatedByMerge" 逻辑抽为纯函数 `fix_merged_read_cursors(before_trim, kept, per, dropped)`，行为不变。
+**单测（cargo test，非实测设备）：**
+- `truncated_direction_rewinds_to_before_first_dropped_line`：rx1/tx1/rx2/tx2 取2丢2 → rx/tx nextSinceSeq=0（第一条被丢之前）、truncatedByMerge=true。
+- `only_dropped_direction_rewinds_other_keeps_its_last_seq`：丢 tx1 留 rx1 → tx=0+flag，rx 保留1且无flag。
+全量 `cargo test`：seahi 6 + main **312 passed** / 0 failed / 1 ignored。说明：仍无真机 RX/TX 同时入 LogHub 的 CLI 端到端验证（COM1 无回环）；此轮只补了函数级回归覆盖。本轮没有启动 dev，未做子智能体测试。
+
+## 2026-12-23 · 第五十二轮（BLE with_response 实测尝试 + 新单测子智能体确认）
+**测试者：** `cli-tester-1`，dev **82272**。
+- `cargo test merged_read_cursor_tests`：2 passed（311 filtered）；全量：seahi 6 + main 312 passed + 1 ignored = 318 passed。✅
+- BLE：scan → 找到 LoRa-Kit；普通 connect 25.4s 失败（设备短暂不在广播），`ble connect 94:C9:60:D6:4F:5F --direct --json` exit0 6846ms connected=true name LoRa-Kit-43151219 serviceCount6。`ble services --json` 60ms：6 services / 9 chars。
+  - fff1 [read,write_without_response,notify]；0x2b12 [read,write_without_response]。
+  - **存在 write-with-response 特征** `49535343-8841-43f4-a8d4-ecbe34729bb3`，属性 `write,write_without_response`，**但没有 read 属性**；`ble read` 它 exit4 85ms 无 read。无法读取现值做同值 no-op，**未执行 ble write**（避免写未知控制特征）。
+  - 结论：with_response 分支仍未能安全真机验证；硬件限制，非 CLI 报错。BLE pair 无合适设备，未重试。
+  - `ble disconnect --json` exit0 43ms；final scanning=false/connected=false，selected 变成 94…（scan-cache 副作用），no config change。
+- Final 82272 alive/responding；UI theme dark，serial baseline。
+
+## 2026-12-23 · 第五十三轮（多进程 CLI config.cli.lock 串行化）
+**实现：** seahi.rs 加 `ConfigCliLock`（create_new 原子创建 `%APPDATA%\seahi-serial\config.cli.lock`，20s 等锁，>60s 陈旧锁清理，Drop 删除）；`config set/import` 的 flush→read→write→reload 全程持锁。
+**H 实测（dev 75688，cli-tester-1）PASS：**
+- baseline theme dark/baud115200/windowWidth2560，lock absent。
+- 真并行两个 CLI：A `config set theme light` 起 16:49:10.567 → exit0 379ms；B `config set monitors.main.baud 57600` 起 .595 → exit0 663ms；并行期间 lock 文件存在（8次采样），两者都返回 reloaded:true。**最终 theme=light 与 baud=57600 同时保留**，ui state theme light、serial state baud57600，无 Lost update。证明 CLI 后写者不再用旧快照覆盖。
+- 顺序恢复 theme dark / baud115200 各 exit0 ~295ms，UI serial baseline，same PID，lock gone。
+- 锁占用：手工造新 lock 后 `config set theme light` → **exit4 20131ms** 提示“另一个 CLI config set/import 正在执行（锁 … 60 秒内未释放），本次未写入”；theme 仍 dark、config hash 不变、锁未被失败者删除；删锁后正常。
+- final 75688 alive/responding，config baseline，lock absent，只 75688 实例。
+说明：锁只串行化 CLI 写者；UI 的防抖写由 flushConfig 尽量前置，仍不是事务型单一 writer。
+
+## 2026-12-23 · 用户授权后的追加（token ACL + Node-RED 画布 add/connect/deploy + BLE ai-thinker）
+- **实例 token 文件 ACL**（新 `harden_instance_file_acl`）：写实例文件后 `icacls /inheritance:r /grant:r <user>:(F)`；dev 43944/54040 实测 `icacls` 仅 `DESKTOP-SS49V6F\Seahi:(F)`、无继承，Get-Acl AreAccessRulesProtected=True、owner=当前用户、同一 ACE IsInherited=False；`app info`/instance list 正常。同用户其它进程仍能读（bearer 信任边界文档化，未声称隔离同用户）。
+- **Node-RED 画布**（dev 43944，子智能体）PASS：
+  - 新建 flow JSON label `CLI-NR-CANVAS-R7`：inject `a7b1c2d3e4f50001` wires → debug `a7b1c2d3e4f50002`。`flow create` exit0 49ms → id `55368b8c19a348ba`；flow get 20ms 两节点 z=new id、inject.wires[0][0]==debug.id。
+  - `nodered open --json` exit0 1608ms state open；Win32 窗口枚举出现 `Node-RED · 流程编辑器` visible=True（同时 Seahi Serial）。
+  - `nodered deploy --json` exit0 36ms `{deployed:true,flowsCount:7,source:"current",status:200,rev:"62ceb732…"}`；export 后新 tab/inject/debug/wiring 保留；status 仍 open/alive。
+  - `flow delete <id> --yes` exit0 34ms → export 4 entries rev 9dc06be0… 字节 equal baseline=true；hide exit0 → hidden。
+  - import+deploy 路径也 PASS：baseline 数组加 tab b7c1d2e3f4a50000 + inject→debug → flows import 27ms（per-instance pending 7839B，无全局）→ deploy 27ms source pending status200 rev ee392cfb… → export 7 entries wiring 保留 → flow delete → export 4 entries sha 4c561a88… = baseline。
+- **BLE ai-thinker**：用户指定 ai-thinker。旧 PnP 配对条目 A4:C1:38:7F:47:40 扫描不到（direct 32.9s Not connected）；`ble pair --yes` 仍 exit0 30.1s paired:true (AlreadyPaired status3)。扫描中另一台名为 **ai-thinker 的 MAC 89:46:51:03:15:64** 连接成功（regular list 路径 exit0 22663ms serviceCount5）：services 5；可写特征 `49535343-8841-43f4-a8d4-ecbe34729bb3` [write,write_without_response] 与 `5833ff02-9b8b-5191-6142-22a4536ef123` [write]，**都没有 read 属性**；`ble read` 二者 exit4 说明无 read。无可读可写特征，无法做同值 no-op，**未写设备**；with_response 仍未能安全真机验证。disconnect exit0 855ms，final disconnected/scanningfalse；selected 变 89… scan-cache 副作用。
+- Node-RED final baseline 4 entries sha 4c561a88…，pending 无；54040 alive。temporary files cleaned。
+
+## 2026-12-23 · 第 55 段（危险确认下沉：control wfToggle 需 confirm）
+**实现：** cli_control `serial.quick` 对 `wfToggle on=true` 要求 args.confirm=true，否则 `needs_confirm`（ui_call 前拒）；CLI `workflow run` 将 `--yes/--confirm` 转成 args.confirm，bool 语义沿用。
+**I 实测（dev 54040，子智能体）PASS：**
+- raw TcpClient 无 confirm 的 wfToggle on rule9999 → 20ms `{ok:false,code:"needs_confirm",error:"启动工作流会命中条件后自动向设备发数据…CLI 用 workflow run … --yes"}`；未到 UI、workflow list 仍0。
+- raw 带 confirm:true → 12ms `invalid_params 没有这条规则：9999`（已到 UI）。
+- 初次 `--yes` CLI 因 stale seahi 二进制返回 needs_confirm；`cargo build --bin seahi`（17:11:34 / 1,807,360B）后：`workflow run main 9999 --yes` exit4 884ms 没有规则；`--confirm` 同；`--yes=false` exit2；`workflow stop main 9999` exit4 没有规则（未被 gate）。final workflow0、54040 alive、theme dark。
+- 说明：这是控制层显式确认合同（token 持有者仍可带 confirm=true）；不是人类交互式 UAC 或权限隔离。
+
+## 2026-12-23 · 追加：named ai-thinker 89:46:51:03:15:64 配对尝试（FAIL，硬件 status19）
+- dev 75460，scan 找到 ai-thinker(rssi -52, paired:false)；`ble pair … --yes --json` → **exit4 30446ms `{paired:false}`**；app log `ble_pair: … DevicePairingResultStatus(19)`（设备不支持配对/无配对能力），**无 pair-request ConfirmOnly 事件证据**，自动确认分支仍未实际走到。
+- final BLE disconnected/scanning false/selected 89…；75460 alive/responding、theme dark；temp 清理，dev 已关闭。结论：ai-thinker 无法用于 ConfirmOnly 成功路径测试；with_response 也无可读可写特征，BLE 两条成功路径仍受硬件限制。

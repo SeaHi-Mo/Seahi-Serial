@@ -25,6 +25,7 @@
 - **蓝牙 GATT** — 扫描 / 连接 / 浏览服务树，读写特征与描述符，CTS 时间就地翻成人话
 - **WSL 与 ADB** — USB 串口映射进 WSL 并直接调试；ADB 设备列表、终端与命令下发
 - **内置 MCP 服务器** — Claude Code / Cursor 等 AI 客户端可读日志、发指令、操作界面
+- **独立 `seahi` CLI** — 不依赖 MCP 的命令行控制面：按实例寻址，覆盖串口、BLE、ADB、WSL、日志、界面、配置和 Node-RED
 
 ## 下载
 
@@ -32,6 +33,20 @@
 
 > ⚠️ 安装包**暂未做代码签名**，Windows SmartScreen 可能提示「未知发布者」——这是未签名程序的正常提示，不等于病毒。
 > 校验方式见 [代码签名与安装说明](./doc/SIGNING.md)：Release 附带 `SHA256SUMS.txt` 与 cosign keyless 签名（`.sigstore.json`），验签命令见该文档 §4.1。
+
+## 命令行（seahi）
+
+安装后主程序同目录还有 `seahi.exe`，可用 PowerShell 或脚本控制正在运行的 SeaHi Serial 窗口：
+
+```powershell
+seahi instance list                 # 列出运行中的实例
+seahi --instance <id> serial ports  # 查看串口
+seahi --instance <id> ui state      # 界面状态快照
+seahi --instance <id> nodered open  # 打开 Node-RED 画布
+seahi --instance <id> nodered flow get <flowId>
+```
+
+命令支持 `--json`，完整命令、退出码与限制见 [CLI 命令列表](./doc/CLI.md)；独立测试记录见 [CLI_TEST_LOG.md](./doc/CLI_TEST_LOG.md)。
 
 ## 文档
 

@@ -12,10 +12,10 @@
 //! 当前最小面：ping / app.info / instance.focus / serial.ports。
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +23,9 @@ use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 
 const PROTO: u32 = 1;
+const CLI_CONN_LIMIT: usize = 32;
+const CLI_LINE_LIMIT: usize = 64 * 1024;
+static CLI_ACTIVE_CONNS: AtomicUsize = AtomicUsize::new(0);
 
 /// CLI 专属的前端桥：与 MCP 的 UiBridge（mcp-ui-cmd / mcp_ui_ack）完全分开。
 /// 事件名是 `cli-ui-cmd`，回执命令是 `cli_ui_ack`；前端只复用通用 DOM-action 分派器。
@@ -144,16 +147,27 @@ pub fn start(app: tauri::AppHandle) -> Result<(), String> {
     }
     std::fs::write(&path, serde_json::to_string_pretty(&meta).unwrap_or_default())
         .map_err(|e| format!("写实例文件失败: {e}"))?;
+    harden_instance_file_acl(&path);
 
     let shared_token = Arc::new(token);
     std::thread::Builder::new()
         .name("seahi-cli-control".into())
         .spawn(move || {
             for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
+                let Ok(mut stream) = stream else { continue };
+                let active = CLI_ACTIVE_CONNS.fetch_add(1, Ordering::AcqRel);
+                if active >= CLI_CONN_LIMIT {
+                    CLI_ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                    let _ = write_response(&mut stream, &json!({"ok": false, "code": "busy", "error": "CLI 控制通道连接数已满"}));
+                    continue;
+                }
                 let app = app.clone();
                 let token = shared_token.clone();
-                std::thread::spawn(move || handle_client(stream, token.as_str(), &app, started_at));
+                std::thread::spawn(move || {
+                    handle_client(stream, token.as_str(), &app, started_at);
+                    CLI_ACTIVE_CONNS.fetch_sub(1, Ordering::AcqRel);
+                });
             }
         })
         .map_err(|e| format!("启动 CLI 控制线程失败: {e}"))?;
@@ -165,18 +179,49 @@ pub fn start(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// 实例文件含全权 bearer token：去掉继承 ACL，只授当前用户完全控制（其它普通账户不可读）。
+/// 同用户的其它进程仍能读到 token —— 这是本机 CLI 通道的信任边界，不能在文件 ACL 层解决。
+#[cfg(windows)]
+fn harden_instance_file_acl(path: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    if user.is_empty() { return; }
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    let who = if domain.is_empty() { user } else { format!("{domain}\\{user}") };
+    let r = std::process::Command::new("icacls").arg(path).arg("/inheritance:r")
+        .arg("/grant:r").arg(format!("{who}:(F)")).creation_flags(0x08000000).output();
+    match r {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => crate::dbg_log(&format!("cli-control: icacls 实例文件失败: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => crate::dbg_log(&format!("cli-control: 调用 icacls 失败: {e}")),
+    }
+}
+
+#[cfg(not(windows))]
+fn harden_instance_file_acl(_path: &std::path::Path) {}
+
 fn handle_client(mut stream: TcpStream, token: &str, app: &tauri::AppHandle, started_at: u64) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let mut line = String::new();
     let mut reader = match stream.try_clone() {
         Ok(s) => BufReader::new(s),
         Err(_) => return,
     };
-    if reader.read_line(&mut line).is_err() {
+    // 鉴权之前也必须先限帧：只读到上限 + 1 个字节，避免大行/慢速连接无界占用内存与线程。
+    let mut raw = Vec::new();
+    if (&mut reader).take((CLI_LINE_LIMIT + 1) as u64).read_until(b'\n', &mut raw).is_err() {
         return;
     }
+    if raw.is_empty() { return; }
+    if raw.len() > CLI_LINE_LIMIT {
+        let _ = write_response(&mut stream, &json!({"ok": false, "code": "request_too_large", "error": "CLI 请求超过 64 KiB 上限"}));
+        return;
+    }
+    let line = match String::from_utf8(raw) {
+        Ok(s) => s,
+        Err(_) => { let _ = write_response(&mut stream, &json!({"ok": false, "code": "bad_json", "error": "CLI 请求不是 UTF-8"})); return; }
+    };
     let req: Value = match serde_json::from_str(&line) {
         Ok(v) => v,
         Err(e) => {
@@ -304,7 +349,11 @@ fn dispatch(op: &str, args: &Value, app: &tauri::AppHandle, started_at: u64) -> 
             if !ALLOWED.contains(&action) {
                 return Err(("invalid_params", format!("不支持的 CLI 快捷指令 action: {action}")));
             }
-            ui_call(app, "serial", args.clone(), 5000)
+            if action == "wfToggle" && args.get("on").and_then(|v| v.as_bool()).unwrap_or(false)
+                && !args.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return Err(("needs_confirm", "启动工作流会命中条件后自动向设备发数据：请在控制层调用里显式 confirm:true（CLI 用 workflow run … --yes）".to_string()));
+            }
+            ui_call(app, "serial", args.clone(), if action == "quickLoop" { 8000 } else { 5000 })
         }
         "qcmd.mount" => {
             let pane = args.get("pane").and_then(|v| v.as_str()).unwrap_or("main").to_string();
@@ -363,11 +412,18 @@ fn dispatch(op: &str, args: &Value, app: &tauri::AppHandle, started_at: u64) -> 
         }
         "workflow.events" => {
             let pane = args.get("pane").and_then(|v| v.as_str()).unwrap_or("main");
-            let events = match app.try_state::<crate::PortState>() {
-                Some(st) => crate::read_workflow_events(st, pane.to_string()),
-                None => Vec::new(),
+            // 读 LogHub 的 per-pane 追加式日志：只读，不碰前端每 tick 消费的 events 队列。
+            let channel = format!("workflow:{pane}");
+            let page = match crate::mcp::loghub::hub().tail_fmt(&channel, None, 200, crate::mcp::loghub::LogFormat::Json) {
+                Ok(v) => v,
+                Err(_) => json!({"lines": [], "returned": 0, "dropped": 0, "mayBeIncomplete": false}),
             };
-            Ok(json!({"pane": pane, "count": events.len(), "events": events}))
+            let events: Vec<String> = page.get("lines").and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|l| l.get("text").and_then(|t| t.as_str()).map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            Ok(json!({"pane": pane, "count": events.len(), "events": events,
+                "returned": page.get("returned"), "dropped": page.get("dropped"),
+                "mayBeIncomplete": page.get("mayBeIncomplete")}))
         }
         "log.channels" => Ok(crate::mcp::loghub::hub().channels()),
         "log.stats" => Ok(crate::mcp::loghub::hub().stats()),
@@ -466,7 +522,7 @@ fn dispatch(op: &str, args: &Value, app: &tauri::AppHandle, started_at: u64) -> 
         }
         "ui.call" => {
             let op = args.get("op").and_then(|v| v.as_str()).unwrap_or("");
-            const ALLOWED: &[&str] = &["list", "describe", "get", "getState", "set", "click", "revealPane", "setTheme", "qcmdExportText", "reloadFrontend", "reloadProbe", "paneNames"];
+            const ALLOWED: &[&str] = &["list", "describe", "get", "getState", "set", "click", "revealPane", "setTheme", "qcmdExportText", "flushConfig", "reloadFrontend", "reloadProbe", "paneNames"];
             if !ALLOWED.contains(&op) {
                 return Err(("invalid_params", format!("不支持的 UI op: {op}")));
             }
@@ -608,6 +664,9 @@ fn dispatch(op: &str, args: &Value, app: &tauri::AppHandle, started_at: u64) -> 
             let cleaned = cleaned.trim_start_matches("0x").trim_start_matches("0X").to_string();
             if cleaned.is_empty() || cleaned.len() % 2 != 0 {
                 return Err(("invalid_params", "CTS data 必须是偶数位 HEX 字符串（如 'EA 07 0C 11 0F 2D 3A 04 80 00'）".to_string()));
+            }
+            if !cleaned.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(("invalid_params", "CTS data 只能包含 HEX 数字 0-9 A-F（可带空格/连字符/冒号/0x）".to_string()));
             }
             let mut bytes = Vec::new();
             for i in (0..cleaned.len()).step_by(2) {
@@ -937,8 +996,13 @@ fn serial_read_via_loghub(
     }
     picked.sort_by_key(|l| l.get("t").and_then(|v| v.as_i64()).unwrap_or(0));
     let truncated = total > lines;
+    let before_trim = if truncated { picked.clone() } else { Vec::new() };
     if truncated {
         picked.drain(0..total - lines);
+        // 合并两个方向后再截断时，不能把每通道的 nextSinceSeq 停在“尾里最后一条”上：
+        // 那会让一部分被合并截掉的 RX/TX 行永久跳过。对有行被截掉的通道，把游标退到
+        // 第一条被截掉的行之前，调用方可以按方向/更大的 lines 重新取回，不静默丢证据。
+        fix_merged_read_cursors(&before_trim, &picked, &mut per, total - lines);
     }
     Ok(json!({
         "pane": st.get("pane").cloned().unwrap_or_else(|| json!(pane)),
@@ -948,6 +1012,27 @@ fn serial_read_via_loghub(
         "items": picked,
         "channels": Value::Object(per),
     }))
+}
+
+fn fix_merged_read_cursors(
+    before_trim: &[Value], kept: &[Value], per: &mut serde_json::Map<String, Value>, dropped: usize,
+) {
+    for dir in ["rx", "tx"] {
+        let first_dropped = before_trim.iter().take(dropped)
+            .find(|l| l.get("dir").and_then(|v| v.as_str()) == Some(dir))
+            .and_then(|l| l.get("seq").and_then(|v| v.as_u64()));
+        let last_kept = kept.iter().rev()
+            .find(|l| l.get("dir").and_then(|v| v.as_str()) == Some(dir))
+            .and_then(|l| l.get("seq").and_then(|v| v.as_u64()));
+        if let Some(ch) = per.get_mut(dir).and_then(|v| v.as_object_mut()) {
+            if let Some(fd) = first_dropped {
+                ch.insert("nextSinceSeq".into(), json!(fd.saturating_sub(1)));
+                ch.insert("truncatedByMerge".into(), json!(true));
+            } else if let Some(lk) = last_kept {
+                ch.insert("nextSinceSeq".into(), json!(lk));
+            }
+        }
+    }
 }
 
 fn serial_send_via_ui(app: &tauri::AppHandle, args: &Value) -> Result<Value, (&'static str, String)> {
@@ -986,6 +1071,21 @@ fn serial_set_connected_via_ui(
     let state = ui_call(app, "serial", json!({"action": "state", "pane": pane}), 5000)?;
     let current = state.get("isConnected").and_then(|v| v.as_bool()).unwrap_or(false);
     if current == open {
+        if open {
+            // 已连接时不能静默忽略新的 --port/--baud：那会让调用方以为已经切换成功。
+            if let Some(req_port) = args.get("port").and_then(|v| v.as_str()) {
+                let cur = state.get("port").and_then(|v| v.as_str()).unwrap_or("");
+                if !cur.is_empty() && cur != req_port {
+                    return Err(("invalid_params", format!("分栏 {pane} 已连接 {cur}；要切换端口请先 serial close（请求 {req_port} 未生效）")));
+                }
+            }
+            if let Some(req_baud) = args.get("baud").and_then(|v| v.as_u64()) {
+                let cur = state.get("baud").and_then(|v| v.as_u64()).unwrap_or(0);
+                if cur != 0 && cur != req_baud {
+                    return Err(("invalid_params", format!("分栏 {pane} 已连接波特率 {cur}；要改波特率请先 serial close（请求 {req_baud} 未生效）")));
+                }
+            }
+        }
         return Ok(json!({"pane": pane, "connected": open, "changed": false}));
     }
     if open {
@@ -1013,4 +1113,41 @@ fn serial_set_connected_via_ui(
         "timeout",
         format!("{} 秒内未能{}监控（pane={pane}）", wait_ms / 1000, if open { "连接" } else { "断开" }),
     ))
+}
+
+#[cfg(test)]
+mod merged_read_cursor_tests {
+    use super::*;
+
+    fn line(dir: &str, seq: u64, t: i64) -> Value {
+        json!({"dir": dir, "seq": seq, "t": t, "text": format!("{dir}{seq}")})
+    }
+
+    #[test]
+    fn truncated_direction_rewinds_to_before_first_dropped_line() {
+        let all = vec![line("rx", 1, 10), line("tx", 1, 20), line("rx", 2, 30), line("tx", 2, 40)];
+        let mut per = serde_json::Map::new();
+        per.insert("rx".into(), json!({"nextSinceSeq": 2}));
+        per.insert("tx".into(), json!({"nextSinceSeq": 2}));
+        let kept = all[2..].to_vec();
+        fix_merged_read_cursors(&all, &kept, &mut per, 2);
+        assert_eq!(per["rx"]["nextSinceSeq"], json!(0));
+        assert_eq!(per["tx"]["nextSinceSeq"], json!(0));
+        assert_eq!(per["rx"]["truncatedByMerge"], json!(true));
+        assert_eq!(per["tx"]["truncatedByMerge"], json!(true));
+    }
+
+    #[test]
+    fn only_dropped_direction_rewinds_other_keeps_its_last_seq() {
+        let all = vec![line("tx", 1, 10), line("rx", 1, 20)];
+        let kept = vec![line("rx", 1, 20)];
+        let mut per = serde_json::Map::new();
+        per.insert("rx".into(), json!({"nextSinceSeq": 1}));
+        per.insert("tx".into(), json!({"nextSinceSeq": 1}));
+        fix_merged_read_cursors(&all, &kept, &mut per, 1);
+        assert_eq!(per["tx"]["nextSinceSeq"], json!(0));
+        assert_eq!(per["tx"]["truncatedByMerge"], json!(true));
+        assert_eq!(per["rx"]["nextSinceSeq"], json!(1));
+        assert!(per["rx"].get("truncatedByMerge").is_none());
+    }
 }

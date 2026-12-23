@@ -307,11 +307,10 @@ fn read_default_instance() -> Option<String> {
 
 fn select_instance(flag: Option<&str>) -> Result<(EndpointFile, Value), String> {
     let live = live_instances();
-    if let Some(id) = flag
+    let explicit = flag
         .map(|s| s.to_string())
-        .or_else(|| env::var("SEAHI_INSTANCE").ok().filter(|s| !s.trim().is_empty()))
-        .or_else(read_default_instance)
-    {
+        .or_else(|| env::var("SEAHI_INSTANCE").ok().filter(|s| !s.trim().is_empty()));
+    if let Some(id) = explicit {
         if let Some(hit) = live.iter().find(|(ep, _)| id_of(ep) == id.trim()) {
             return Ok(hit.clone());
         }
@@ -319,6 +318,14 @@ fn select_instance(flag: Option<&str>) -> Result<(EndpointFile, Value), String> 
             "未找到运行中的实例 {id}。当前存活实例：{}",
             list_ids_brief(&live)
         ));
+    }
+    // 默认实例只是"未显式指定时的提示"，陈旧 PID 不能阻断单实例自动选择；
+    // 明确 --instance / SEAHI_INSTANCE 仍然严格不匹配就报错。
+    if let Some(id) = read_default_instance() {
+        if let Some(hit) = live.iter().find(|(ep, _)| id_of(ep) == id.trim()) {
+            return Ok(hit.clone());
+        }
+        if let Some(p) = default_instance_file() { let _ = fs::remove_file(p); }
     }
     match live.len() {
         0 => Err("没有运行中的 SeaHi Serial 实例。可先运行 `seahi start`。".to_string()),
@@ -480,7 +487,8 @@ fn split_opts(tokens: &[String]) -> (Vec<String>, HashMap<String, String>) {
             if let Some((k, v)) = k.split_once('=') {
                 opts.insert(k.to_string(), v.to_string());
                 i += 1;
-            } else if i + 1 < tokens.len() && !tokens[i + 1].starts_with("--") {
+            } else if i + 1 < tokens.len() && !tokens[i + 1].starts_with("--")
+                && (!is_bool_flag(k) || parse_switch(&tokens[i + 1]).is_some()) {
                 opts.insert(k.to_string(), tokens[i + 1].clone());
                 i += 2;
             } else {
@@ -493,6 +501,33 @@ fn split_opts(tokens: &[String]) -> (Vec<String>, HashMap<String, String>) {
         }
     }
     (pos, opts)
+}
+
+/// 只用于开关的选项名。它们后面跟的若是位置参数（不是 true/false/on/off 等布尔字面量），
+/// 不能被吞成值：`serial send main --hex 30 31` 的 30 是数据；`--follow pane` 的 pane 是分栏。
+/// `--hex on|off` 这种显式布尔值仍会消费下一个 token。等号写法（--yes=false）在 split 的
+/// 前一个分支已处理，flag() 再按布尔字面量判定，避免 contains_key("yes") 把 false 也当同意。
+fn is_bool_flag(k: &str) -> bool {
+    matches!(k, "yes" | "confirm" | "force" | "follow" | "regex" | "case-sensitive" | "direct" | "hex")
+}
+
+trait CliFlagMap {
+    fn flag(&self, key: &str) -> bool;
+}
+
+impl CliFlagMap for HashMap<String, String> {
+    fn flag(&self, key: &str) -> bool {
+        self.get(key).map(|v| parse_switch(v).unwrap_or(false)).unwrap_or(false)
+    }
+}
+
+/// 统一拒绝未声明的选项，避免拼错参数/--dry-run 等被静默忽略后仍真正执行 RPC。
+fn reject_unknown_options(opts: &HashMap<String, String>, allowed: &[&str]) -> bool {
+    if let Some(bad) = opts.keys().find(|k| !allowed.contains(&k.as_str())) {
+        eprintln!("未知选项 --{bad}");
+        return true;
+    }
+    false
 }
 
 fn cmd_serial_panes(instance: Option<&str>, json_out: bool) -> i32 {
@@ -574,13 +609,17 @@ fn cmd_serial_history(instance: Option<&str>, json_out: bool, pane: &str, limit:
 
 fn cmd_serial_send(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i32 {
     let (pos, opts) = split_opts(tokens);
+    if let Some(bad) = opts.keys().find(|k| !["hex", "line-ending"].contains(&k.as_str())) {
+        eprintln!("未知选项 --{bad}（serial send 支持 --hex / --line-ending）");
+        return 2;
+    }
     let pane = pos.first().cloned().unwrap_or_else(|| "main".to_string());
     let data = if pos.len() > 1 { pos[1..].join(" ") } else { String::new() };
     if data.is_empty() {
         eprintln!("用法: seahi serial send <pane> <data> [--hex] [--line-ending crlf]");
         return 2;
     }
-    let mut args = json!({"pane": pane, "data": data, "hex": opts.contains_key("hex")});
+    let mut args = json!({"pane": pane, "data": data, "hex": opts.flag("hex")});
     if let Some(le) = opts.get("line-ending") {
         args["lineEnding"] = json!(le);
     }
@@ -599,6 +638,8 @@ fn cmd_serial_send(instance: Option<&str>, json_out: bool, tokens: &[String]) ->
 
 fn cmd_serial_connected(instance: Option<&str>, json_out: bool, tokens: &[String], open: bool) -> i32 {
     let (pos, opts) = split_opts(tokens);
+    let allowed: &[&str] = if open { &["port", "baud"] } else { &[] };
+    if reject_unknown_options(&opts, allowed) { return 2; }
     let pane = pos.first().cloned().unwrap_or_else(|| "main".to_string());
     let mut args = json!({"pane": pane});
     if open {
@@ -730,6 +771,7 @@ fn read_cursor(v: &Value, dir: &str) -> Option<u64> {
 
 fn cmd_serial_read(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i32 {
     let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &["direction", "lines", "wait", "interval", "since", "follow"]) { return 2; }
     let pane = pos.first().cloned().unwrap_or_else(|| "main".to_string());
     let direction = opts.get("direction").cloned().unwrap_or_else(|| "both".to_string());
     let lines = match opts.get("lines").map(|s| s.parse::<u64>()) {
@@ -752,7 +794,7 @@ fn cmd_serial_read(instance: Option<&str>, json_out: bool, tokens: &[String]) ->
         Some(Err(_)) => { eprintln!("--since 必须是整数 seq"); return 2; }
         None => None,
     };
-    let follow = opts.contains_key("follow");
+    let follow = opts.flag("follow");
     let mut args = json!({"pane": pane, "direction": direction, "lines": lines});
     if let Some(s) = since { args["sinceSeq"] = json!(s); }
 
@@ -860,9 +902,9 @@ fn cmd_qcmd_add(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i3
         return 2;
     }
     let mut payload = json!({"action": "quickAdd", "pane": pane});
-    if let Some(g) = opts.get("group") {
-        payload["group"] = match g.parse::<u64>() { Ok(n) => json!(n), Err(_) => json!(g) };
-    }
+    // 界面添加指令默认进第一个组；CLI 省略 --group 时也按组序号 0 处理。
+    let group = opts.get("group").cloned().unwrap_or_else(|| "0".to_string());
+    payload["group"] = match group.parse::<u64>() { Ok(n) => json!(n), Err(_) => json!(group) };
     if let Some(obj) = patch.as_object() {
         for (k, v) in obj { payload[k] = v.clone(); }
     }
@@ -897,6 +939,7 @@ fn cmd_qcmd_update(instance: Option<&str>, json_out: bool, tokens: &[String]) ->
 
 fn cmd_qcmd_index_action(instance: Option<&str>, json_out: bool, tokens: &[String], action: &str) -> i32 {
     let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &[]) { return 2; }
     let pane = pos.first().cloned().unwrap_or_else(|| "main".to_string());
     let Some(idx) = pos.get(1).and_then(|s| s.parse::<u64>().ok()) else {
         eprintln!("用法: seahi qcmd {action} <pane> <index>");
@@ -911,7 +954,8 @@ fn cmd_qcmd_index_action(instance: Option<&str>, json_out: bool, tokens: &[Strin
 }
 
 fn cmd_qcmd_loop(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i32 {
-    let (pos, _) = split_opts(tokens);
+    let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &[]) { return 2; }
     let pane = pos.first().cloned().unwrap_or_else(|| "main".to_string());
     let Some(state) = pos.get(1) else {
         eprintln!("用法: seahi qcmd loop <pane> start|stop");
@@ -929,7 +973,8 @@ fn cmd_qcmd_loop(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i
 }
 
 fn cmd_qcmd_export(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i32 {
-    let (pos, _) = split_opts(tokens);
+    let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &[]) { return 2; }
     let pane = pos.first().cloned().unwrap_or_else(|| "main".to_string());
     let Some(file) = pos.get(1) else {
         eprintln!("用法: seahi qcmd export <pane> <file>");
@@ -965,7 +1010,8 @@ fn cmd_qcmd_export(instance: Option<&str>, json_out: bool, tokens: &[String]) ->
 }
 
 fn cmd_qcmd_file(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i32 {
-    let (pos, _) = split_opts(tokens);
+    let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &[]) { return 2; }
     let action = pos.first().map(|s| s.as_str()).unwrap_or("");
     let pane = pos.get(1).cloned().unwrap_or_else(|| "main".to_string());
     let (op, args) = match action {
@@ -1115,7 +1161,8 @@ fn cmd_workflow_update(instance: Option<&str>, json_out: bool, tokens: &[String]
 }
 
 fn cmd_workflow_remove(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i32 {
-    let (pos, _) = split_opts(tokens);
+    let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &[]) { return 2; }
     let pane = pos.first().cloned().unwrap_or_else(|| "main".to_string());
     let Some(id) = pos.get(1) else { eprintln!("用法: seahi workflow remove <pane> <rule-id>"); return 2; };
     match selected_rpc(instance, "serial.quick", json!({"action": "wfRemove", "pane": pane, "rule": id})) {
@@ -1126,13 +1173,15 @@ fn cmd_workflow_remove(instance: Option<&str>, json_out: bool, tokens: &[String]
 
 fn cmd_workflow_run(instance: Option<&str>, json_out: bool, tokens: &[String], on: bool) -> i32 {
     let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &["yes", "confirm"]) { return 2; }
     let pane = pos.first().cloned().unwrap_or_else(|| "main".to_string());
     let Some(id) = pos.get(1) else { eprintln!("用法: seahi workflow {} <pane> <rule-id>", if on { "run --yes" } else { "stop" }); return 2; };
-    if on && !(opts.contains_key("yes") || opts.contains_key("confirm")) {
+    if on && !(opts.flag("yes") || opts.flag("confirm")) {
         eprintln!("运行工作流是危险动作：命中后会自动往设备发数据。确认请在命令后加 --yes。");
         return 2;
     }
-    match selected_rpc(instance, "serial.quick", json!({"action": "wfToggle", "pane": pane, "rule": id, "on": on})) {
+    let confirmed = opts.flag("yes") || opts.flag("confirm");
+    match selected_rpc(instance, "serial.quick", json!({"action": "wfToggle", "pane": pane, "rule": id, "on": on, "confirm": confirmed})) {
         Ok(v) => {
             if json_out { print_pretty(&v); }
             else { println!("规则 {id}：{}", if v.get("running").and_then(|x| x.as_bool()).unwrap_or(false) { "运行中" } else { "已停止" }); }
@@ -1143,7 +1192,8 @@ fn cmd_workflow_run(instance: Option<&str>, json_out: bool, tokens: &[String], o
 }
 
 fn cmd_workflow_events(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i32 {
-    let (pos, _) = split_opts(tokens);
+    let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &[]) { return 2; }
     let pane = pos.first().cloned().unwrap_or_else(|| "main".to_string());
     match selected_rpc(instance, "workflow.events", json!({"pane": pane})) {
         Ok(v) => {
@@ -1220,6 +1270,7 @@ fn cmd_log_channels(instance: Option<&str>, json_out: bool) -> i32 {
 
 fn cmd_log_tail(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i32 {
     let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &["lines", "since", "follow", "interval"]) { return 2; }
     let Some(name) = pos.first().cloned() else {
         eprintln!("用法: seahi log tail <channel> [--lines 50] [--since <seq>] [--follow] [--interval 250]");
         return 2;
@@ -1239,7 +1290,7 @@ fn cmd_log_tail(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i3
         Some(_) => { eprintln!("--interval 必须是 >=50 的整数毫秒"); return 2; }
         None => 250,
     };
-    let follow = opts.contains_key("follow");
+    let follow = opts.flag("follow");
     let mut args = json!({"name": name, "lines": lines});
     if let Some(s) = since { args["since"] = json!(s); }
     let mut v = match selected_rpc(instance, "log.tail", args) {
@@ -1271,6 +1322,7 @@ fn cmd_log_tail(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i3
 
 fn cmd_log_search(instance: Option<&str>, json_out: bool, tokens: &[String]) -> i32 {
     let (pos, opts) = split_opts(tokens);
+    if reject_unknown_options(&opts, &["channel", "mode", "regex", "case-sensitive", "limit", "context"]) { return 2; }
     let Some(pattern) = pos.first().cloned() else {
         eprintln!("用法: seahi log search <pattern> [--channel <name>] [--mode lines|matches|count] [--regex] [--case-sensitive] [--limit 50] [--context 0]");
         return 2;
@@ -1278,8 +1330,8 @@ fn cmd_log_search(instance: Option<&str>, json_out: bool, tokens: &[String]) -> 
     let mut a = json!({"pattern": pattern});
     if let Some(c) = opts.get("channel") { a["channel"] = json!(c); }
     if let Some(m) = opts.get("mode") { a["mode"] = json!(m); }
-    if opts.contains_key("regex") { a["regex"] = json!(true); }
-    if opts.contains_key("case-sensitive") { a["caseSensitive"] = json!(true); }
+    if opts.flag("regex") { a["regex"] = json!(true); }
+    if opts.flag("case-sensitive") { a["caseSensitive"] = json!(true); }
     if let Some(v) = opts.get("limit") {
         match v.parse::<u64>() { Ok(n) => a["limit"] = json!(n), Err(_) => { eprintln!("--limit 必须是整数"); return 2; } }
     }
@@ -1320,7 +1372,8 @@ fn cmd_log(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
             Err(e) => print_rpc_error(e),
         },
         "clear" => {
-            let (pos, _) = split_opts(tail);
+            let (pos, opts) = split_opts(tail);
+            if reject_unknown_options(&opts, &[]) { return 2; }
             let mut a = json!({});
             if let Some(c) = pos.first() { a["channel"] = json!(c); }
             match selected_rpc(instance, "log.clear", a) {
@@ -1330,6 +1383,7 @@ fn cmd_log(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
         }
         "export" => {
             let (pos, opts) = split_opts(tail);
+            if reject_unknown_options(&opts, &["lines"]) { return 2; }
             let (Some(channel), Some(file)) = (pos.first(), pos.get(1)) else {
                 eprintln!("用法: seahi log export <channel> <file> [--lines 2000]");
                 return 2;
@@ -1346,9 +1400,6 @@ fn cmd_log(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
         "cache" => match tail.first().map(|s| s.as_str()) {
             Some("list") => match selected_rpc(instance, "log.cache.list", json!({})) {
                 Ok(v) => {
-                    if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
-                        if let Some(dir) = app_dir() { let _ = std::fs::write(dir.join("cli-update-last-path.txt"), p); }
-                    }
                     if json_out { print_pretty(&v); }
                     else {
                         let items = v.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default();
@@ -1365,7 +1416,7 @@ fn cmd_log(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
                     eprintln!("未知选项 --{bad}（删除缓存只接受 --yes）");
                     return 2;
                 }
-                let yes = opts.contains_key("yes");
+                let yes = opts.flag("yes");
                 match selected_rpc(instance, "log.cache.clear", json!({"yes": yes})) {
                     Ok(v) => {
                         if json_out { print_pretty(&v); }
@@ -1404,6 +1455,7 @@ fn cmd_ui(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
     let sub = rest.get(1).map(|s| s.as_str()).unwrap_or("");
     let tail: &[String] = if rest.len() > 2 { &rest[2..] } else { &[] };
     let (pos, opts) = split_opts(tail);
+    if reject_unknown_options(&opts, &["section", "panel", "kind", "query", "cursor", "limit"]) { return 2; }
     match sub {
         "state" => {
             let mut p = json!({});
@@ -1497,6 +1549,7 @@ fn cmd_theme(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
         },
         "set" => {
             let (pos, opts) = split_opts(tail);
+            if reject_unknown_options(&opts, &["mode"]) { return 2; }
             let Some(style) = pos.first() else {
                 eprintln!("用法: seahi theme set <default|japanese|poetic|ink|peach|autumn> [--mode dark|light]");
                 return 2;
@@ -1523,6 +1576,36 @@ fn cmd_theme(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
 
 fn config_file_path() -> Option<PathBuf> {
     app_dir().map(|d| d.join("config.json"))
+}
+
+/// 跨进程 CLI 配置写锁：`config set/import` 的 flush→读→改→写→reload 期间独占。
+/// 锁文件用 create_new 原子创建；drop 时删除。陈旧锁（>60s，如进程崩溃）自动清理。
+struct ConfigCliLock { path: PathBuf }
+
+impl Drop for ConfigCliLock {
+    fn drop(&mut self) { let _ = fs::remove_file(&self.path); }
+}
+
+fn acquire_config_cli_lock(timeout: Duration) -> Result<ConfigCliLock, String> {
+    let Some(path) = app_dir().map(|d| d.join("config.cli.lock")) else {
+        return Err("找不到 APPDATA 配置目录".to_string());
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => { let _ = write!(f, "{}", std::process::id()); return Ok(ConfigCliLock { path }); }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = fs::metadata(&path).and_then(|m| m.modified()).ok()
+                    .and_then(|t| t.elapsed().ok()).map(|d| d > Duration::from_secs(60)).unwrap_or(false);
+                if stale { let _ = fs::remove_file(&path); continue; }
+                if Instant::now() >= deadline {
+                    return Err(format!("另一个 CLI config set/import 正在执行（锁 {} 60 秒内未释放），本次未写入", path.display()));
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            Err(e) => return Err(format!("获取配置写锁失败: {e}")),
+        }
+    }
 }
 
 fn config_set_path(root: &mut Value, key: &str, value: Value) -> Result<(), String> {
@@ -1576,13 +1659,55 @@ fn start_after_config(exe: &str, old_label: Option<String>) -> Result<(u32, Valu
 
 fn config_write_json(path: &std::path::Path, v: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(v).map_err(|e| format!("序列化配置失败: {e}"))?;
-    std::fs::write(path, format!("{text}\n")).map_err(|e| format!("写配置失败: {e}"))
+    atomic_write_text(path, &format!("{text}\n"))
+}
+
+/// `config import` 的最小结构/范围校验：能挡住 extraCount=100000 这类重启即卡死的坏配置，
+/// 又不过度限制正常的手工/旧版字段。
+fn validate_config_import(v: &Value) -> Result<(), String> {
+    let obj = v.as_object().ok_or_else(|| "配置必须是一个 JSON 对象".to_string())?;
+    for k in ["extraCount", "wslExtraCount"] {
+        if let Some(x) = obj.get(k) {
+            let n = x.as_u64().ok_or_else(|| format!("{k} 必须是非负整数"))?;
+            if n > 64 { return Err(format!("{k}={n} 超过安全上限 64（拒绝导入）")); }
+        }
+    }
+    if let Some(m) = obj.get("monitors") {
+        let mo = m.as_object().ok_or_else(|| "monitors 必须是对象".to_string())?;
+        if mo.len() > 64 { return Err(format!("monitors 有 {} 项，超过安全上限 64", mo.len())); }
+        for (name, mv) in mo {
+            let mo2 = mv.as_object().ok_or_else(|| format!("monitors.{name} 必须是对象"))?;
+            if let Some(b) = mo2.get("baud") {
+                let n = b.as_u64().or_else(|| b.as_str().and_then(|s| s.parse::<u64>().ok()))
+                    .ok_or_else(|| format!("monitors.{name}.baud 必须是整数"))?;
+                if !(110..=4_000_000).contains(&n) { return Err(format!("monitors.{name}.baud={n} 超出 110..4000000（拒绝导入）")); }
+            }
+        }
+    }
+    for k in ["windowWidth", "windowHeight"] {
+        if let Some(x) = obj.get(k) {
+            if x.as_i64().is_none() { return Err(format!("{k} 必须是整数")); }
+        }
+    }
+    if let Some(t) = obj.get("theme") { if !t.is_string() { return Err("theme 必须是字符串".to_string()); } }
+    Ok(())
+}
+
+fn atomic_write_text(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_file_name(format!("{}.tmp.{}", path.file_name().and_then(|s| s.to_str()).unwrap_or("config.json"), std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| format!("写配置临时文件失败: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("替换配置文件失败: {e}"));
+    }
+    Ok(())
 }
 
 fn cmd_config(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
     let sub = rest.get(1).map(|s| s.as_str()).unwrap_or("");
     let tail: &[String] = if rest.len() > 2 { &rest[2..] } else { &[] };
-    let (pos, _) = split_opts(tail);
+    let (pos, opts) = split_opts(tail);
+    if reject_unknown_options(&opts, &[]) { return 2; }
     match sub {
         "get" => {
             let mut a = json!({});
@@ -1631,6 +1756,16 @@ fn cmd_config(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
                 eprintln!("用法: seahi config import <file>");
                 return 2;
             }
+            let _cfg_lock = match acquire_config_cli_lock(Duration::from_secs(20)) {
+                Ok(g) => g,
+                Err(e) => { eprintln!("{e}"); return 4; }
+            };
+            // 先让目标实例的页面把防抖中的 save_config 落盘；否则 CLI 写完后，
+            // 旧页面的一次待保存调用会拿旧内存值把新配置覆盖回去。
+            if let Err(e) = selected_rpc(instance, "ui.call", json!({"op": "flushConfig", "payload": {}})) {
+                eprintln!("无法先保存界面当前配置，已取消写入: {}", e.1);
+                return 1;
+            }
             let path = match config_file_path() { Some(p) => p, None => { eprintln!("找不到 APPDATA 配置目录"); return 1; } };
             let orig_text = match std::fs::read_to_string(&path) { Ok(t) => t, Err(e) => { eprintln!("读取配置失败: {e}"); return 1; } };
             let mut cfg: Value = match serde_json::from_str(&orig_text) { Ok(v) => v, Err(e) => { eprintln!("当前配置不是合法 JSON: {e}"); return 1; } };
@@ -1646,6 +1781,7 @@ fn cmd_config(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
                 let text = match std::fs::read_to_string(file) { Ok(t) => t, Err(e) => { eprintln!("读取导入文件失败: {e}"); return 1; } };
                 let v: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { eprintln!("导入文件不是合法 JSON: {e}"); return 1; } };
                 if !v.is_object() { eprintln!("导入文件必须是一个 JSON 对象（config）"); return 1; }
+                if let Err(e) = validate_config_import(&v) { eprintln!("导入配置校验失败: {e}"); return 1; }
                 cfg = v;
                 affected = format!("import {file}");
             }
@@ -1655,11 +1791,12 @@ fn cmd_config(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
             }
             // 不能杀实例重起：在 npm run dev 下 watcher 会随旧进程结束，detached 新进程拿不到 devUrl，
             // 前端永远空白。改为让同窗口页面 reload，从磁盘重新初始化（不需要 dev server 变化）。
-            let reload_token = match selected_rpc(instance, "ui.call", json!({"op": "reloadFrontend", "payload": {}})) {
-                Ok(v) => v.get("token").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            let (reload_token, old_boot) = match selected_rpc(instance, "ui.call", json!({"op": "reloadFrontend", "payload": {}})) {
+                Ok(v) => (v.get("token").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                          v.get("boot").and_then(|x| x.as_str()).unwrap_or("").to_string()),
                 Err(e) => {
                     eprintln!("配置已写入，但触发界面重新加载失败: {}", e.1);
-                    let _ = std::fs::write(&path, &orig_text);
+                    let _ = atomic_write_text(&path, &orig_text);
                     return 1;
                 }
             };
@@ -1671,7 +1808,11 @@ fn cmd_config(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
                     selected_rpc(instance, "ui.call", json!({"op": "getState", "payload": {}})).is_ok()
                 } else {
                     selected_rpc(instance, "ui.call", json!({"op": "reloadProbe", "payload": {}})).ok()
-                        .and_then(|v| v.get("token").and_then(|x| x.as_str()).map(|s| s == reload_token)).unwrap_or(false)
+                        .map(|v| {
+                            let tok_ok = v.get("token").and_then(|x| x.as_str()).map(|s| s == reload_token).unwrap_or(false);
+                            let boot_ok = old_boot.is_empty() || v.get("boot").and_then(|x| x.as_str()).map(|s| s != old_boot).unwrap_or(false);
+                            tok_ok && boot_ok
+                        }).unwrap_or(false)
                 };
                 if ready {
                     if json_out {
@@ -1684,7 +1825,8 @@ fn cmd_config(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
                     return 0;
                 }
                 if Instant::now() >= deadline {
-                    eprintln!("配置已写入，但界面在 20 秒内未恢复响应（可重启应用重试）");
+                    let _ = atomic_write_text(&path, &orig_text);
+                    eprintln!("配置已写入，但界面在 20 秒内未恢复响应；已尝试恢复原配置（可重启应用重试）");
                     return 1;
                 }
                 std::thread::sleep(Duration::from_millis(250));
@@ -1697,6 +1839,9 @@ fn cmd_config(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
 fn cmd_wsl(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
     let sub = rest.get(1).map(|s| s.as_str()).unwrap_or("");
     let tail: &[String] = if rest.len() > 2 { &rest[2..] } else { &[] };
+    let wsl_opts = split_opts(tail).1;
+    let wsl_allowed: &[&str] = if sub == "usb" && tail.first().map(|s| s.as_str()) == Some("attach") { &["distro"] } else { &[] };
+    if reject_unknown_options(&wsl_opts, wsl_allowed) { return 2; }
     match sub {
         "distros" => match selected_rpc(instance, "wsl.distros", json!({})) {
             Ok(v) => {
@@ -1871,6 +2016,7 @@ fn cmd_adb_shell(instance: Option<&str>, json_out: bool, tail: &[String]) -> i32
     match action {
         "open" => {
             let (_pos, opts) = split_opts(rest);
+            if reject_unknown_options(&opts, &["serial"]) { return 2; }
             let mut a = json!({"action": "openShell"});
             if let Some(s) = opts.get("serial") { a["serial"] = json!(s); }
             match selected_rpc(instance, "adb.call", a) {
@@ -1920,6 +2066,7 @@ fn cmd_adb_shell(instance: Option<&str>, json_out: bool, tail: &[String]) -> i32
         },
         "read" => {
             let (_pos, opts) = split_opts(rest);
+            if reject_unknown_options(&opts, &["lines", "since", "interval", "follow"]) { return 2; }
             let lines = match opts.get("lines").map(|s| s.parse::<u64>()) {
                 Some(Ok(n)) if (1..=2000).contains(&n) => n,
                 Some(_) => { eprintln!("--lines 必须是 1..2000 的整数"); return 2; }
@@ -1935,7 +2082,7 @@ fn cmd_adb_shell(instance: Option<&str>, json_out: bool, tail: &[String]) -> i32
                 Some(_) => { eprintln!("--interval 必须是 >=50 的整数毫秒"); return 2; }
                 None => 250,
             };
-            let follow = opts.contains_key("follow");
+            let follow = opts.flag("follow");
             let mut a = json!({"name": "adb:rx", "lines": lines});
             if let Some(s) = since { a["since"] = json!(s); }
             let v = match selected_rpc(instance, "log.tail", a) { Ok(v) => v, Err(e) => return print_rpc_error(e) };
@@ -1964,6 +2111,10 @@ fn cmd_adb_shell(instance: Option<&str>, json_out: bool, tail: &[String]) -> i32
 fn cmd_adb(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
     let sub = rest.get(1).map(|s| s.as_str()).unwrap_or("");
     let tail: &[String] = if rest.len() > 2 { &rest[2..] } else { &[] };
+    if sub == "devices" || sub == "tool" {
+        let opts = split_opts(tail).1;
+        if reject_unknown_options(&opts, &[]) { return 2; }
+    }
     match sub {
         "devices" => match selected_rpc(instance, "adb.devices", json!({})) {
             Ok(v) => {
@@ -2043,6 +2194,7 @@ fn cmd_ble(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
     let sub = rest.get(1).map(|s| s.as_str()).unwrap_or("");
     let tail: &[String] = if rest.len() > 2 { &rest[2..] } else { &[] };
     let (pos, opts) = split_opts(tail);
+    if reject_unknown_options(&opts, &["limit", "offset", "since", "direct", "yes", "format", "line-ending", "write-type"]) { return 2; }
     match sub {
         "state" => match selected_rpc(instance, "ble.call", json!({"action": "state"})) {
             Ok(v) => {
@@ -2182,7 +2334,7 @@ fn cmd_ble(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
             // 普通路径：仅当设备出现在扫描列表里时 mcpBleOp 的 connect 才能工作。
             // 单纯停止扫描后 connect 会 "Not connected"；所以先扫描，等目标出现在列表再 connect。
             // --direct 先尝试直连，失败再回退到扫描（直连在部分设备上同样会 Not connected）。
-            let direct = opts.contains_key("direct");
+            let direct = opts.flag("direct");
             let mut connected_v: Option<Value> = None;
             let mut last_err: Option<(i32, String)> = None;
             if direct {
@@ -2245,7 +2397,7 @@ fn cmd_ble(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
         }
         "pair" => {
             let Some(addr) = pos.first() else { eprintln!("用法: seahi ble pair <addr> [--yes]"); return 2; };
-            let auto_confirm = opts.contains_key("yes");
+            let auto_confirm = opts.flag("yes");
             match selected_rpc(instance, "ble.call", json!({"action": "pair", "addr": addr, "autoConfirm": auto_confirm})) {
                 Ok(v) => {
                     let paired = v.get("paired").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -2372,6 +2524,10 @@ fn cmd_ble(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
 }
 
 fn cmd_update(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
+    let usub = rest.get(1).map(|s| s.as_str()).unwrap_or("");
+    let uopts = split_opts(if rest.len() > 2 { &rest[2..] } else { &[] }).1;
+    let uallowed: &[&str] = if usub == "download" { &["force"] } else { &[] };
+    if reject_unknown_options(&uopts, uallowed) { return 2; }
     match rest.get(1).map(|s| s.as_str()) {
         Some("check") => match selected_rpc(instance, "update.check", json!({})) {
             Ok(v) => {
@@ -2395,8 +2551,12 @@ fn cmd_update(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
                 eprintln!("未知选项 --{bad}（只支持 --force）");
                 return 2;
             }
-            match selected_rpc(instance, "update.download", json!({"force": opts.contains_key("force")})) {
+            match selected_rpc(instance, "update.download", json!({"force": opts.flag("force")})) {
                 Ok(v) => {
+                    // 这里才是真正的下载成功：记下安装包路径，供 `seahi update install`（无参）使用。
+                    if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
+                        if let Some(dir) = app_dir() { let _ = std::fs::write(dir.join("cli-update-last-path.txt"), p); }
+                    }
                     if json_out { print_pretty(&v); }
                     else {
                         println!("已下载更新安装包：{}（版本 {}，{}）", v.get("path").and_then(|x| x.as_str()).unwrap_or(""),
@@ -2432,8 +2592,18 @@ fn cmd_update(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
     }
 }
 
+fn nodered_pending_path(instance: Option<&str>) -> Result<PathBuf, String> {
+    let (ep, _) = select_instance(instance)?;
+    let dir = app_dir().ok_or_else(|| "找不到 APPDATA 目录".to_string())?;
+    Ok(dir.join(format!("nodered-pending-flows-{}.json", ep.pid)))
+}
+
 fn cmd_nodered(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
     let sub = rest.get(1).map(|s| s.as_str()).unwrap_or("");
+    if sub != "flow" && sub != "flows" {
+        let nopts = split_opts(if rest.len() > 2 { &rest[2..] } else { &[] }).1;
+        if reject_unknown_options(&nopts, &[]) { return 2; }
+    }
     if sub == "flow" {
         return cmd_nodered_flow(instance, json_out, rest);
     }
@@ -2486,9 +2656,7 @@ fn cmd_nodered(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
                         return 1;
                     }
                 }
-                let Some(pending) = app_dir().map(|d| d.join("nodered-pending-flows.json")) else {
-                    eprintln!("找不到 APPDATA 目录"); return 1;
-                };
+                let pending = match nodered_pending_path(instance) { Ok(p) => p, Err(e) => { eprintln!("{e}"); return 3; } };
                 let ptext = serde_json::to_string_pretty(&flows).unwrap_or_default();
                 match std::fs::write(&pending, format!("{ptext}\n")) {
                     Ok(_) => {
@@ -2503,7 +2671,7 @@ fn cmd_nodered(instance: Option<&str>, json_out: bool, rest: &[String]) -> i32 {
             _ => { eprintln!("用法: seahi nodered flows export <file> | import <file>"); 2 }
         }
     } else if sub == "deploy" {
-        let pending = app_dir().map(|d| d.join("nodered-pending-flows.json"));
+        let pending = match nodered_pending_path(instance) { Ok(p) => Some(p), Err(e) => { eprintln!("{e}"); return 3; } };
         let mut source = "current";
         let mut flows = Value::Null;
         if let Some(p) = &pending {
@@ -2894,11 +3062,12 @@ fn wait_instance_gone(pid: u32, timeout: Duration) -> bool {
 
 fn cmd_instance_stop(instance: Option<&str>, json_out: bool, tail: &[String]) -> i32 {
     let (pos, opts) = split_opts(tail);
+    if reject_unknown_options(&opts, &["force"]) { return 2; }
     let id = pos.first().cloned().or_else(|| instance.map(|s| s.to_string()));
     let (ep, _) = match select_instance(id.as_deref()) {
         Ok(v) => v, Err(e) => { eprintln!("{e}"); return 3; }
     };
-    let force = opts.contains_key("force");
+    let force = opts.flag("force");
     match rpc(&ep, "instance.stop", json!({"force": force})) {
         Ok(_) => {
             if !wait_instance_gone(ep.pid, Duration::from_secs(20)) {
@@ -2907,6 +3076,9 @@ fn cmd_instance_stop(instance: Option<&str>, json_out: bool, tail: &[String]) ->
             }
             if json_out { println!("{}", serde_json::to_string_pretty(&json!({"stopped": ep.pid, "forced": force})).unwrap_or_default()); }
             else { println!("已关闭实例 {}", ep.pid); }
+            if read_default_instance() == Some(ep.pid.to_string()) {
+                if let Some(p) = default_instance_file() { let _ = fs::remove_file(p); }
+            }
             0
         }
         Err(e) => { eprintln!("{e}"); 4 }
@@ -2915,13 +3087,14 @@ fn cmd_instance_stop(instance: Option<&str>, json_out: bool, tail: &[String]) ->
 
 fn cmd_instance_restart(instance: Option<&str>, json_out: bool, tail: &[String]) -> i32 {
     let (pos, opts) = split_opts(tail);
+    if reject_unknown_options(&opts, &["force"]) { return 2; }
     let id = pos.first().cloned().or_else(|| instance.map(|s| s.to_string()));
     let (ep, info) = match select_instance(id.as_deref()) {
         Ok(v) => v, Err(e) => { eprintln!("{e}"); return 3; }
     };
     let old = ep.pid;
     let old_label = label_for(old);
-    let force = opts.contains_key("force");
+    let force = opts.flag("force");
     if let Err(e) = rpc(&ep, "instance.stop", json!({"force": force})) { eprintln!("{e}"); return 4; }
     if !wait_instance_gone(old, Duration::from_secs(20)) {
         eprintln!("等待实例 {old} 退出超时，未重启");
@@ -3135,4 +3308,63 @@ fn run() -> i32 {
 
 fn main() {
     std::process::exit(run());
+}
+
+#[cfg(test)]
+mod cli_parse_tests {
+    use super::*;
+
+    fn toks(items: &[&str]) -> Vec<String> { items.iter().map(|s| s.to_string()).collect() }
+
+    #[test]
+    fn false_flag_values_are_not_treated_as_true() {
+        let (_, opts) = split_opts(&toks(&["--yes=false", "--force=false"]));
+        assert!(!opts.flag("yes"));
+        assert!(!opts.flag("force"));
+        assert!(opts.flag("yes") == false);
+        let (_, opts2) = split_opts(&toks(&["--yes=true", "--force"]));
+        assert!(opts2.flag("yes"));
+        assert!(opts2.flag("force"));
+        let (_, opts3) = split_opts(&toks(&["--yes", "false"]));
+        assert!(!opts3.flag("yes"));
+    }
+
+    #[test]
+    fn hex_flag_does_not_eat_hex_data() {
+        let (pos, opts) = split_opts(&toks(&["main", "--hex", "30", "31"]));
+        assert_eq!(pos, toks(&["main", "30", "31"]));
+        assert!(opts.flag("hex"));
+        assert_eq!(opts.get("hex").map(|s| s.as_str()), Some("true"));
+    }
+
+    #[test]
+    fn hex_value_on_off_is_still_consumed() {
+        let (pos, opts) = split_opts(&toks(&["main", "41", "42", "--hex", "off"]));
+        assert_eq!(pos, toks(&["main", "41", "42"]));
+        assert_eq!(opts.get("hex").map(|s| s.as_str()), Some("off"));
+        assert!(!opts.flag("hex"));
+    }
+
+    #[test]
+    fn boolean_flag_before_positional_does_not_consume_it() {
+        let (pos, opts) = split_opts(&toks(&["--follow", "main"]));
+        assert_eq!(pos, toks(&["main"]));
+        assert!(opts.flag("follow"));
+    }
+
+    #[test]
+    fn value_options_still_consume_the_next_token() {
+        let (pos, opts) = split_opts(&toks(&["--lines", "20", "main"]));
+        assert_eq!(pos, toks(&["main"]));
+        assert_eq!(opts.get("lines").map(|s| s.as_str()), Some("20"));
+    }
+
+    #[test]
+    fn config_import_rejects_absurd_extra_count() {
+        let bad = json!({"version": 2, "extraCount": 100000});
+        assert!(validate_config_import(&bad).is_err());
+        assert!(validate_config_import(&json!({"extraCount": 2, "monitors": {"main": {"baud": "115200"}}})).is_ok());
+        assert!(validate_config_import(&json!({"monitors": {"main": {"baud": 999999999}}})).is_err());
+        assert!(validate_config_import(&json!({"monitors": {"main": {"baud": 115200}}, "windowWidth": 1626})).is_ok());
+    }
 }

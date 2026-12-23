@@ -740,7 +740,6 @@ impl LogHub {
                 }
             }
         }
-        drop(c);
         // 增量维护总量：**只做原子加减**，绝不在写入路径上再锁别的通道
         // （曾经写成"遍历所有通道求和"——那等于每写一条日志就把所有通道锁一遍，
         //  直接违背"生产者非阻塞"这条铁律）
@@ -748,6 +747,9 @@ impl LogHub {
         if removed > 0 {
             self.total_bytes.fetch_sub(removed, Ordering::Relaxed);
         }
+        // 必须和通道修改处于同一锁内：否则 clear() 可能在 c.bytes 已加、total 尚未加的
+        // 窗口里清空通道并扣减，随后本函数再加一次 → total 永久多于实际行（并发计数漂移）。
+        drop(c);
         // 全局预算：超了就**尽力**回收（有界代价 + try_lock，收不动就等下一条再收）
         if self.total_bytes.load(Ordering::Relaxed) > TOTAL_CAP_BYTES {
             self.reclaim(name);
@@ -1173,22 +1175,24 @@ impl LogHub {
             }
         };
         let n = handles.len();
-        let mut removed = 0usize;
         for ch in handles {
             let mut c = ch.lock().unwrap_or_else(|e| e.into_inner());
-            removed += c.bytes;
+            let removed = c.bytes;
             c.lines.clear();
             c.bytes = 0;
             // 丢弃计数也要归零：`log_tail` 用它算 `mayBeIncomplete`，而清空之后缓冲区是
             // **完整的空** —— 把"清空之前丢过"的旧账算到当前窗口头上，那个标志就永远为真、
             // 再也不传递任何信息（2026-09 审计发现）。
             c.dropped = 0;
+            // 扣减总量必须发生在仍持通道锁时：否则 push 可在释放锁后、本函数扣减前插入，
+            // 导致 total 少算（清掉 removed 后新加的字节被一起扣没了）。
+            if removed > 0 {
+                let _ = self.total_bytes.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |t| Some(t.saturating_sub(removed)));
+            }
         }
         // 只扣掉被清掉的那些通道自己的字节：其它通道还在（例如只 clear mcp 时
         // serial:main:tx 仍在），不能把全局 total_bytes 直接清零。
         // 订阅者/界面据此显示的总量必须和 channels[].bytes 之和一致。
-        let cur = self.total_bytes();
-        self.total_bytes.fetch_sub(removed.min(cur), Ordering::Relaxed);
         n
     }
 
@@ -1718,6 +1722,30 @@ mod tests {
         assert_eq!(h.clear(Some("app")), 1);
         assert_eq!(h.total_bytes(), other_bytes, "其它通道仍在，总量必须只扣 app 的字节");
         assert_eq!(h.total_bytes(), h.channels()["totalBytes"].as_u64().unwrap() as usize);
+    }
+
+    #[test]
+    fn concurrent_push_and_clear_keep_total_equal_to_channel_sum() {
+        let h = fresh();
+        h.set_enabled(true);
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                for _ in 0..5000 {
+                    h.push("app", LEVEL_INFO, DIR_NONE, "concurrent-line", 15);
+                }
+            });
+            s.spawn(move || {
+                for _ in 0..5000 {
+                    h.clear(Some("app"));
+                }
+            });
+        });
+        let chs = h.channels();
+        let sum: u64 = chs["channels"].as_array().unwrap().iter()
+            .map(|c| c["bytes"].as_u64().unwrap_or(0)).sum();
+        assert_eq!(h.total_bytes() as u64, sum,
+            "total_bytes 必须始终等于各通道字节之和（并发 push/clear 后不能漂移）");
+        assert_eq!(h.total_bytes() as u64, chs["totalBytes"].as_u64().unwrap());
     }
 
     /// 清空要把"丢弃账"一起归零：否则 `mayBeIncomplete` 永远是 true，这个标志就废了。
