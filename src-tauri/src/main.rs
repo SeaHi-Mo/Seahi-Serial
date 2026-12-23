@@ -11836,6 +11836,7 @@ async fn ble_poll_notifications(state: tauri::State<'_, BleState>) -> Result<ser
             mcp::mcp_client_config,
             mcp::mcp_ui_ack,
             cli_control::cli_ui_ack,
+            cli_control::cli_integration_prompt,
             mcp::mcp_notify_state,
             mcp::log_push_batch,
             mcp::mcp_report_registry,

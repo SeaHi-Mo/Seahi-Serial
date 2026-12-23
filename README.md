@@ -47,6 +47,7 @@ seahi --instance <id> nodered flow get <flowId>
 ```
 
 命令支持 `--json`，完整命令、退出码与限制见 [CLI 命令列表](./doc/CLI.md)；独立测试记录见 [CLI_TEST_LOG.md](./doc/CLI_TEST_LOG.md)。
+界面里的「MCP 服务器」弹窗下方也有「CLI 接入提示词」显示和复制按钮，会带上当前 `seahi.exe` 的完整路径。
 
 ## 文档
 

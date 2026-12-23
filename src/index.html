@@ -147,6 +147,13 @@
                     </div>
                 </div>
             </div>
+            <div class="mcp-field" id="cliPromptField">
+                <span class="mcp-label" title="独立 seahi CLI 的接入提示词：可直接复制给 AI 或脚本作者">CLI 接入提示词（独立 seahi 命令）</span>
+                <div class="mcp-box">
+                    <pre class="mcp-code" id="cliPrompt">读取中…</pre>
+                    <button class="ble-modal-btn mcp-copy-btn" onclick="mcpCopy('cliPrompt', this)" title="复制 CLI 接入提示词发给 AI，让它用 seahi 操作窗口">复制</button>
+                </div>
+            </div>
             <div class="mcp-reason" id="mcpError" style="display:none;"></div>
         </div>
         <div class="ble-modal-foot">

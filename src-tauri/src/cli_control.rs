@@ -36,6 +36,31 @@ fn ui_pending() -> &'static Mutex<HashMap<u64, mpsc::Sender<Value>>> {
     UI_PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 给「CLI 接入提示词」显示的文本：可直接复制给 AI agent / 脚本作者。
+/// exe 路径取当前主程序同目录的 seahi.exe（安装版与 debug dev 都成立）。
+#[tauri::command]
+pub fn cli_integration_prompt() -> String {
+    let exe = std::env::current_exe().ok()
+        .and_then(|p| p.parent().map(|d| d.join("seahi.exe")))
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "seahi.exe".to_string());
+    format!(
+        "请用 SeaHi Serial 的独立命令行工具 seahi 来操作正在运行的窗口。它不依赖 MCP，也不需要连接地址/令牌（会自动发现本机实例）。\n\
+         \n\
+         可执行文件：{exe}\n\
+         若 seahi 不在 PATH 里，请使用上面的完整路径。\n\
+         \n\
+         常用步骤：\n\
+         1. `seahi instance list` 查看运行中的实例。\n\
+         2. 给命令加 `--instance <id>` 指定实例；大多数命令支持 `--json`。\n\
+         3. `seahi --instance <id> serial ports --json` 查串口；`serial open main --port COM1 --baud 115200` 打开；`serial send main \"AT\"` 发送；`serial read main --lines 50 --json` 读回；`serial close main` 关闭。\n\
+         4. `seahi --instance <id> nodered open` 打开 Node-RED 画布；`nodered flow create <file>` 添加节点流程并连接，`nodered deploy` 部署。\n\
+         5. 完整命令与退出码见仓库 doc/CLI.md；先跑 `seahi --help` 也能看主命令。\n\
+         \n\
+         注意：CLI 会直接操作可见窗口和真实设备；`workflow run … --yes`、配置写入等写操作会改变程序状态，请先确认目标和参数。",
+    )
+}
+
 /// 前端回执入口：前端执行完 `cli-ui-cmd` 后 invoke 这个命令。
 #[tauri::command]
 pub fn cli_ui_ack(ack: Value) {
@@ -1149,5 +1174,15 @@ mod merged_read_cursor_tests {
         assert_eq!(per["tx"]["truncatedByMerge"], json!(true));
         assert_eq!(per["rx"]["nextSinceSeq"], json!(1));
         assert!(per["rx"].get("truncatedByMerge").is_none());
+    }
+
+    #[test]
+    fn cli_integration_prompt_is_ready_for_copy() {
+        let p = cli_integration_prompt();
+        assert!(p.contains("seahi.exe"), "提示词应给出可执行文件路径");
+        assert!(p.contains("不依赖 MCP"));
+        assert!(p.contains("seahi instance list"));
+        assert!(p.contains("--json"));
+        assert!(p.contains("nodered open"));
     }
 }

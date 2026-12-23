@@ -9,6 +9,7 @@
 - 新增 `seahi.exe`（与主程序同目录安装）和 `src-tauri/src/cli_control.rs` 独立控制通道：仅监听 `127.0.0.1`，每实例独立端口 + token + 端点文件；不读取 MCP 配置、不走 MCP 会话，MCP 关闭也能用。
 - 支持 `--instance <id>` / `SEAHI_INSTANCE` / 默认实例；多实例有歧义时拒绝随机选择。
 - 命令覆盖实例与程序、串口、快速指令、工作流、日志、UI 控件、主题、配置、分栏、WSL / USB、ADB、BLE、更新、Node-RED 和诊断（详见 `doc/CLI.md`）。
+- MCP 服务器弹窗新增常驻的 **CLI 接入提示词**：显示当前 `seahi.exe` 路径、常用命令与注意事项，可一键复制给 AI 或脚本作者。
 
 **2. Node-RED 画布与 flow 级操作**
 

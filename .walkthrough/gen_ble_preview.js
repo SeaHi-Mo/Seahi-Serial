@@ -2254,9 +2254,12 @@ try {
     '命令发出期间按钮禁用（连点会陆续发两条相反的 IPC）');
   check(/id="mcpUrl"/.test(html) && /id="mcpClientCfg"/.test(html) && /id="mcpPrompt"/.test(html)
     && /id="mcpStreamableUrl"/.test(html) && /id="mcpClientCfgStreamable"/.test(html),
-    '弹窗有 两种传输各自的「地址 + 客户端配置」+ 安装提示词，共五块');
+    '弹窗有 两种传输各自的「地址 + 客户端配置」+ MCP 安装提示词 + CLI 接入提示词，共六块');
   const copyBtns = (html.match(/onclick="mcpCopy\(/g) || []).length;
-  check(copyBtns === 5, '五块各有一个复制按钮', copyBtns);
+  check(copyBtns === 6, '六块各有一个复制按钮（MCP 五块 + CLI 提示词）', copyBtns);
+  check(/id="cliPrompt"/.test(html) && /invoke\('cli_integration_prompt'\)/.test(html)
+    && /kind === 'cliPrompt'/.test(html),
+    'CLI 接入提示词有显示位、加载 invoke 和复制分支');
   // ⛔ 弹窗里**不再**摆"可复制的工作指引"（曾经有过一块「用法说明」，2026-10 删掉）。
   // 为什么删：那是三条兜底里最贵的一条 —— 贴进客户端「自定义指令 / Rules」的文字
   // **每次请求都会进上下文**，而 initialize.instructions 只在握手发一次、prompts 按需取、
@@ -2316,8 +2319,8 @@ try {
     && /\.mcp-copy-btn \{ position:absolute; top:3px; right:4px;/.test(html),
     '复制按钮绝对定位在内容框右上角');
   check(/class="ble-modal-btn mcp-copy-btn"/.test(html)
-    && (html.match(/class="ble-modal-btn mcp-copy-btn"/g) || []).length === 5,
-    '五块内容各有且只有一个复制按钮',
+    && (html.match(/class="ble-modal-btn mcp-copy-btn"/g) || []).length === 6,
+    '六块内容各有且只有一个复制按钮（MCP 五块 + CLI 提示词）',
     (html.match(/class="ble-modal-btn mcp-copy-btn"/g) || []).length);
   check(/<div class="mcp-box">\s*\n\s*<span class="mcp-url" id="mcpUrl"><\/span>\s*\n\s*<button class="ble-modal-btn mcp-copy-btn"/.test(html),
     '按钮和 URL 在同一个定位容器里（用户举的例子：URL 框的右上角）');

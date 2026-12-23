@@ -1173,3 +1173,10 @@ BLE pair 自动确认改 per-address 一次性 ticket 且按对象身份清理�
 ## 2026-12-23 · 追加：named ai-thinker 89:46:51:03:15:64 配对尝试（FAIL，硬件 status19）
 - dev 75460，scan 找到 ai-thinker(rssi -52, paired:false)；`ble pair … --yes --json` → **exit4 30446ms `{paired:false}`**；app log `ble_pair: … DevicePairingResultStatus(19)`（设备不支持配对/无配对能力），**无 pair-request ConfirmOnly 事件证据**，自动确认分支仍未实际走到。
 - final BLE disconnected/scanning false/selected 89…；75460 alive/responding、theme dark；temp 清理，dev 已关闭。结论：ai-thinker 无法用于 ConfirmOnly 成功路径测试；with_response 也无可读可写特征，BLE 两条成功路径仍受硬件限制。
+
+## 2026-12-23 · 追加（CLI 接入提示词显示）
+- 后端新增 Tauri command `cli_integration_prompt`（main.rs 注册）：文本包含实际 `current_exe().parent()/seahi.exe` 完整路径、不依赖 MCP、`instance list`、`--instance/--json`、串口/Node-RED 示例、doc/CLI.md 指引及危险写操作提示。
+- 前端 `src/index.html` 的 MCP 服务器弹窗在 MCP 运行时框之外常驻 `#cliPromptField`/`#cliPrompt`（因此 MCP 关闭也显示），`30-mcp.js` 打开弹窗时 invoke 加载文本；新增复制按钮 `mcpCopy('cliPrompt')`。
+- 实测 dev 39200（0.7.0）：`seahi --instance 39200 --json ui click global.ui.mcpBtn` → exit0 打开弹窗；`ui list --query mcp` 显示新按钮 `mcp.misc.button_34`，label “复制 CLI 接入提示词发给 AI，让它用 seahi 操作窗口”。点击该按钮 → exit0；PowerShell `Get-Clipboard -Raw` 得到 713 字提示词，含 `D:\...\target\debug\seahi.exe`、`seahi instance list`、`--json`、`nodered open` 等。复制成功证明加载/显示内容已渲染。未获取视觉截图（CUA APP_ACCESS_TIMED_OUT 无用户授权，遵守不重试）。
+- 单测：`cli_control::merged_read_cursor_tests::cli_integration_prompt_is_ready_for_copy` PASS；`cargo test` 6 passed seahi + 313 passed main / 1 ignored；前端 `node .walkthrough/gen_ble_preview.js` **2106 passed / 0 failed**（更新 MCP+CLI 六块复制按钮计数并断言 CLI 显示位/加载/复制分支）。
+- 文档：README、RELEASE_NOTES 0.7.0、英文版 0.7.0 release-notes 增补 CLI 接入提示词说明。dev 39200 已关闭清理。

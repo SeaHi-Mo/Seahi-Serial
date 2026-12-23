@@ -79,6 +79,16 @@ function openMcpModal() {
     if (tip) { tip.textContent = ''; tip.className = 'mcp-tip'; }
     m.classList.add('show');
     refreshMcpStatus();
+    refreshCliPrompt();
+}
+function refreshCliPrompt() {
+    var el = document.getElementById('cliPrompt');
+    if (!el) return;
+    invoke('cli_integration_prompt').then(function(text) {
+        el.textContent = text || '';
+    }).catch(function(e) {
+        el.textContent = '读取 CLI 接入提示词失败: ' + String((e && e.message) || e);
+    });
 }
 function closeMcpModal() {
     var m = document.getElementById('mcpModal');
@@ -347,6 +357,7 @@ function mcpCopy(kind, btn) {
     else if (kind === 'clientConfig') text = (_mcpConfig && _mcpConfig.clientConfig) || '';
     else if (kind === 'clientConfigStreamable') text = (_mcpConfig && _mcpConfig.clientConfigStreamable) || '';
     else if (kind === 'installPrompt') text = (_mcpConfig && _mcpConfig.installPrompt) || '';
+    else if (kind === 'cliPrompt') text = (document.getElementById('cliPrompt') || {}).textContent || '';
     if (!text) { showToast('没有可复制的内容（服务器未启用，或这条传输已被关闭）', 'error'); return; }
     writeClipboard(text).then(function(ok) {
         if (!ok) { showToast('复制失败', 'error'); return; }
