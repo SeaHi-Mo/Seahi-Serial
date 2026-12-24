@@ -131,10 +131,10 @@ function renderWslDeviceList(mid) {
 
     var html = '<div style="padding:10px 10px 10px 14px;display:flex;flex-direction:column;gap:6px;">';
 
-    // 表头
+    // 表头：第一列显示映射前的 Windows 端口（WIN 端口：COM9 这类用户认得的名字），不再显示 busid
     html += '<div style="display:flex;align-items:center;padding:6px 10px 6px 14px;gap:14px;font-size:11px;color:var(--text-d);text-transform:uppercase;letter-spacing:0.8px;font-weight:600;">';
-    html += '<span style="width:64px;flex-shrink:0;text-align:center;">BUSID</span>';
-    html += '<span style="flex:0 0 auto;min-width:140px;text-align:center;">端口</span>';
+    html += '<span style="width:' + WSL_HOST_PORT_COL_WIDTH + 'px;flex-shrink:0;text-align:center;">WIN 端口</span>';
+    html += '<span style="flex:0 0 auto;min-width:140px;text-align:center;">WSL 端口</span>';
     html += '<span style="flex:1;min-width:0;margin-left:' + nameMargin + 'px;">设备名称</span>';
     html += '<span style="width:40px;flex-shrink:0;text-align:center;">状态</span>';
     html += '<span style="width:60px;flex-shrink:0;text-align:center;">自动</span>';
@@ -151,6 +151,11 @@ function renderWslDeviceList(mid) {
         var rowBorder = isMapped ? 'var(--mapped-border)' : 'var(--border)';
         var safeBusid = escapeHtml(device.busid || '');
         var safePort = escapeHtml(device.port || '');
+        var hostPort = wslDisplayHostPort(device);
+        // 已映射设备的 Windows COM 口已经释放、号码可能被别的设备复用：
+        // 第一列明确标成「（映射前）」，避免与未映射设备的当前 COM 口混淆。
+        var hostPortText = (isMapped && hostPort !== '—') ? hostPort + '（映射前）' : hostPort;
+        var safeHostPort = escapeHtml(hostPortText);
         // 进 JS 字符串字面量的那一份（属性值走上面的 HTML 转义，两者不能混用）
         var jsBusid = String(device.busid || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
         var displayName = device.name || '';
@@ -166,16 +171,16 @@ function renderWslDeviceList(mid) {
         // 给 AI（和人）看得懂的控件身份：优先 COM 名，其次 WSL 路径，最后退回 busid。
         // 没有它的话，这三个控件在注册表里只有"标签名_全局序号"式的兜底名字（`input_127`），
         // 连 `ui_list` 都认不出哪一行是哪台设备 —— 那正是"AI 读得到控件却点不准设备"的根因。
-        var devIdentity = (device.port && device.port !== '-') ? device.port
+        var devIdentity = (hostPort && hostPort !== '—') ? hostPort
             : (device.wslPath || device.busid || '');
         if (device.name) devIdentity += '（' + device.name + '）';
         var safeRowLabel = escapeHtml('USB 设备 ' + devIdentity);
-        var safeMapLabel = escapeHtml('映射到 WSL：' + devIdentity + '（busid ' + (device.busid || '') + '）');
+        var safeMapLabel = escapeHtml('映射到 WSL：' + devIdentity);
         var safeAutoLabel = escapeHtml('插入时自动映射到 WSL：' + devIdentity + '（VID:PID ' + (device.vidpid || '') + '）');
 
         html += '<div class="wsl-device-row' + (selected ? ' selected' : '') + '" id="wslRow-' + safeBusid + '" aria-label="' + safeRowLabel + '" style="display:flex;align-items:center;padding:5px 10px 5px 14px;min-height:48px;gap:14px;border-radius:4px;background:' + rowBg + ';border:1px solid ' + rowBorder + ';' + (isBusy ? 'opacity:0.6;' : '') + '" onclick="selectWslRow(\'' + safeBusid + '\',event)">';
-        // BUSID
-        html += '<span style="width:64px;flex-shrink:0;font-family:monospace;font-size:12px;color:var(--text-d);font-weight:500;text-align:center;">' + safeBusid + '</span>';
+        // Windows 端口（映射前；已映射时用记住的值继续显示）
+        html += '<span style="width:' + WSL_HOST_PORT_COL_WIDTH + 'px;flex-shrink:0;font-family:monospace;font-size:12px;color:var(--text);font-weight:600;text-align:center;">' + safeHostPort + '</span>';
         // 端口
         if (isBusy) {
             var direction = isMapped ? '← WSL' : '→ WSL';
@@ -316,6 +321,9 @@ async function toggleWslMapping(busid, checked) {
     var device = mcpWslDeviceByBusid(busid);
     if (!device || _wslBusy[device.busid]) return;
     
+    // 先记下映射前界面上的 Windows 端口：attach 成功后 Windows 侧 COM 口消失，
+    // 之后刷新拿到的 port 可能是 "-"，表格第一列要继续有这个值。
+    wslRememberHostPort(device);
     _wslBusy[device.busid] = true;
     renderWslDeviceList('main');
     
@@ -393,6 +401,7 @@ async function refreshWslDeviceListData(mid) {
         fresh.forEach(function(d) {
             if (!existBusids[d.busid]) _wslDevices.push(d);
         });
+        wslSyncHostPorts(_wslDevices);
         sortWslDevices();
         renderWslDeviceList(mid);
     } catch (e) {
@@ -454,6 +463,7 @@ async function autoMapCheck() {
             var d = devices[i];
             // 连续失败 3 次后暂停该设备（防 UAC 弹窗轰炸），成功或用户重开自动映射时重置
             if (d.vidpid && _wslAutoMap[d.vidpid] && d.status !== 'mapped' && !_wslBusy[d.busid] && !((_wslAutoFailCount[d.vidpid] || 0) >= 3)) {
+                wslRememberHostPort(d);
                 _wslBusy[d.busid] = true;
                 var autoAttachId = d.busid;
                 (function(device, attachId) {
@@ -503,6 +513,7 @@ async function autoMapCheck() {
                 devices.forEach(function(d) {
                     if (!existBusids[d.busid]) _wslDevices.push(d);
                 });
+                wslSyncHostPorts(_wslDevices);
                 sortWslDevices();
                 renderWslDeviceList('main');
             }

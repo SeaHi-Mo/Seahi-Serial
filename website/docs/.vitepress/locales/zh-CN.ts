@@ -133,6 +133,13 @@ export const zhCN: LocaleContent = {
         items: [{ text: 'MCP 接入', link: '/guide/mcp' }],
       },
       {
+        text: 'CLI 命令行',
+        items: [
+          { text: '概览与实例', link: '/guide/cli' },
+          { text: '命令参考', link: '/guide/cli-reference' },
+        ],
+      },
+      {
         text: '参考',
         items: [
           { text: '主题', link: '/guide/theme' },

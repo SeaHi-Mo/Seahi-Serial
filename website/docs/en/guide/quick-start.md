@@ -56,5 +56,6 @@ Use **Save log** to keep a permanent copy.
 - [Terminal mode](/en/guide/terminal): turn the output area into a terminal
 - [Quick commands](/en/guide/quick-cmds): send commands in repeating groups
 - [MCP setup](/en/guide/mcp): connect an AI client
+- [Command line (seahi)](/en/guide/cli): control window instances from PowerShell or scripts
 - [Bluetooth](/en/guide/ble)
 - [ADB debugging](/en/guide/adb)

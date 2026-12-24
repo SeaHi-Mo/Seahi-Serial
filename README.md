@@ -46,7 +46,7 @@ seahi --instance <id> nodered open  # 打开 Node-RED 画布
 seahi --instance <id> nodered flow get <flowId>
 ```
 
-命令支持 `--json`，完整命令、退出码与限制见 [CLI 命令列表](./doc/CLI.md)；独立测试记录见 [CLI_TEST_LOG.md](./doc/CLI_TEST_LOG.md)。
+使用说明与完整命令参考见文档站：[命令行（seahi）](https://www.seahi-serial.c-hi.cn/guide/cli)、[CLI 命令参考](https://www.seahi-serial.c-hi.cn/guide/cli-reference)。开发进度与测试记录见 [doc/CLI.md](./doc/CLI.md) 与 [CLI_TEST_LOG.md](./doc/CLI_TEST_LOG.md)。
 界面里的「MCP 服务器」弹窗下方也有「CLI 接入提示词」显示和复制按钮，会带上当前 `seahi.exe` 的完整路径。
 
 ## 文档
@@ -61,6 +61,7 @@ seahi --instance <id> nodered flow get <flowId>
 | 蓝牙扫描、连接与 GATT 读写 | [蓝牙调试](https://www.seahi-serial.c-hi.cn/guide/ble) |
 | ADB 设备、终端与命令 | [ADB 调试](https://www.seahi-serial.c-hi.cn/guide/adb) |
 | 让 AI 接入并操作本程序 | [MCP 接入](https://www.seahi-serial.c-hi.cn/guide/mcp) · [54 个工具参考](https://www.seahi-serial.c-hi.cn/mcp/tools) |
+| 用命令行或脚本控制窗口实例 | [命令行（seahi）](https://www.seahi-serial.c-hi.cn/guide/cli) · [CLI 命令参考](https://www.seahi-serial.c-hi.cn/guide/cli-reference) |
 | 换主题、常见问题 | [主题](https://www.seahi-serial.c-hi.cn/guide/theme) · [常见问题](https://www.seahi-serial.c-hi.cn/guide/faq) |
 
 ## 开发

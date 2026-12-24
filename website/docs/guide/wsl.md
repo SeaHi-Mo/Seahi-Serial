@@ -23,7 +23,7 @@ WSL 页面中的「打开额外监视器」按钮用于新增 WSL 分栏；WSL �
 
 无法读取发行版列表时，面板显示 WSL 的原始报错文本，不生成发行版卡片。后台每 2 秒检查一次 WSL 状态，变化推送至界面。
 
-「映射到」下拉列表用于指定目标发行版：留空表示不指定。usbipd-win 5.3 起，发行版作为 `--wsl <名称>` 的参数传入（该版本说明选择具体发行版已非必需）；旧版 usbipd 仍自动使用 `--distribution <名称>`。映射按 BUSID 寻址，不依赖可能过期或重号的 COM 名称。
+「映射到」下拉列表用于指定目标发行版：留空表示不指定。usbipd-win 5.3 起，发行版作为 `--wsl <名称>` 的参数传入（该版本说明选择具体发行版已非必需）；旧版 usbipd 仍自动使用 `--distribution <名称>`。映射操作按 usbipd 的设备编号（BUSID）寻址，不依赖可能过期或重号的 COM 名称；设备表第一列显示映射前的 Windows 端口，用于识别设备。
 
 <GuideMedia
   src="/img/guide/wsl-quick.mp4"
@@ -32,12 +32,12 @@ WSL 页面中的「打开额外监视器」按钮用于新增 WSL 分栏；WSL �
 
 ## 设备列表
 
-设备表来源于 `usbipd list` 的 Connected 段（usbipd 5.3 起输出分为 Connected 与 Persisted；Persisted 是历史设备记录，不进入设备表），每 5 秒刷新一次；插拔设备时也会立即触发一次刷新。端口列使用 Windows 当前设备实例对应的真实 COM 口，不以 usbipd 输出里可能过期或重号的 COM 后缀为准。
+设备表来源于 `usbipd list` 的 Connected 段（usbipd 5.3 起输出分为 Connected 与 Persisted；Persisted 是历史设备记录，不进入设备表），每 5 秒刷新一次；插拔设备时也会立即触发一次刷新。第一列「WIN 端口」显示映射前在 Windows 上分配的 COM 口，例如 `COM9`；未映射设备使用 Windows 当前设备实例对应的真实 COM 口，不以 usbipd 输出里可能过期或重号的 COM 后缀为准。设备映射后 Windows 侧 COM 口消失，该列继续显示映射前记住的端口并标注为 `COM9（映射前）`；没有 COM 口的 USB 设备显示 `—`。映射后 Windows 可能把原 COM 号重新分配给其它设备，因此标有「映射前」的端口可能与未映射设备的当前端口相同。
 
 | 列 | 说明 |
 |---|---|
-| BUSID | usbipd 的设备编号，例如 `1-4` |
-| 端口 | 已映射时显示 WSL 中的设备路径，例如 `/dev/ttyUSB0`；否则显示 `—` |
+| WIN 端口 | 映射前在 Windows 上分配的 COM 口，例如 `COM9`；已映射后以 `COM9（映射前）` 的形式继续显示，没有 COM 口的设备显示 `—` |
+| WSL 端口 | 已映射时显示 WSL 中的设备路径，例如 `/dev/ttyUSB0`；否则显示 `—` |
 | 设备名称 | USB 设备名，下方显示 VID:PID 与序列号 |
 | 状态 | 绿色表示空闲可用；黄色表示端口正被监视器占用；红色表示已映射但未解析到 WSL 路径 |
 | 自动 | 按 VID:PID 记录「插入时自动映射」 |

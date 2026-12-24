@@ -395,6 +395,10 @@ function wslDistAction(cmd, dist) {
 
 // WSL设备数据
 var _wslDevices = [];
+// 映射前的 Windows 端口（busid → "COM9"）。attach 后 Windows 侧 COM 口会消失，
+// 后续刷新拿到的 port 可能是 "-"；表格的「WIN 端口」列继续显示映射前记住的值。
+var _wslPreMapPorts = {};
+var WSL_HOST_PORT_COL_WIDTH = 112; // 「WIN 端口」表头与 COMxx（映射前）值共用；测量表头时也用这个宽度
 var _wslBusy = {}; // { busid: true } 正在操作中的设备
 var _wslRefreshing = false; // 单飞：避免取消映射后多路重扫并发挤压（E9）
 var _wslSelectedBusid = null; // 选中的设备行
@@ -443,6 +447,40 @@ function sortWslDevices() {
     });
 }
 
+/* ===== WSL 设备表的「WIN 端口」列 ===== */
+function wslHostPortValid(port) {
+    return typeof port === 'string' && /^COM\d+$/i.test(port.trim());
+}
+
+/// 记住映射前的 Windows 端口。已映射的设备不覆盖已有记录：
+/// 刷新时 usbipd 的 Description 可能给出过期/重号的 COM 后缀，映射前的值才是这一列要显示的。
+function wslRememberHostPort(device) {
+    if (!device || !device.busid) return;
+    if (device.status === 'mapped' && _wslPreMapPorts[device.busid]) return;
+    if (wslHostPortValid(device.port)) _wslPreMapPorts[device.busid] = String(device.port).trim().toUpperCase();
+}
+
+/// 用最新的完整设备表同步记录：新设备记下 COM 口，已经不在表里的 busid 清掉。
+function wslSyncHostPorts(devices) {
+    var seen = {};
+    (devices || []).forEach(function(d) {
+        if (d && d.busid) { seen[d.busid] = true; wslRememberHostPort(d); }
+    });
+    Object.keys(_wslPreMapPorts).forEach(function(b) {
+        if (!seen[b]) delete _wslPreMapPorts[b];
+    });
+}
+
+/// 表格第一列显示的值：优先用记住的映射前 Windows 端口，其次当前 COM 口，
+/// 没有 COM 口的 USB 设备显示破折号（不会拿 busid 冒充端口）。
+function wslDisplayHostPort(device) {
+    if (!device) return '—';
+    var remembered = _wslPreMapPorts[device.busid];
+    if (wslHostPortValid(remembered)) return remembered;
+    if (wslHostPortValid(device.port)) return String(device.port).trim().toUpperCase();
+    return '—';
+}
+
 // 带超时的 invoke：后端命令挂起（如 UAC 弹窗未确认）时前端不会永久等待
 function invokeTimeout(cmd, args, ms) {
     ms = ms || 8000;
@@ -483,6 +521,7 @@ async function loadWslDevices(mid) {
         
         _wslDevices = devices;
         sortWslDevices();
+        wslSyncHostPorts(_wslDevices);
         
         console.log('[WSL] 设备列表:', _wslDevices);
         renderWslDeviceList(mid);
@@ -498,14 +537,14 @@ async function loadWslDevices(mid) {
 }
 
 var _wslNameHeaderMargin = null;
-// 测量"设备名称"标题需要右移的量：让 端口↔设备名称 的标题间距 = BUSID↔端口 的标题间距
+// 测量"设备名称"标题需要右移的量：让 WSL 端口↔设备名称 的标题间距 = WIN 端口↔WSL 端口 的标题间距
 function wslNameHeaderMargin() {
     if (_wslNameHeaderMargin !== null) return _wslNameHeaderMargin;
     try {
         var probe = document.createElement('div');
         probe.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden;display:flex;align-items:center;gap:14px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.8px;';
-        probe.innerHTML = '<span style="width:64px;flex-shrink:0;text-align:center;">BUSID</span>' +
-                          '<span style="min-width:140px;flex-shrink:0;text-align:center;">端口</span>' +
+        probe.innerHTML = '<span style="width:' + WSL_HOST_PORT_COL_WIDTH + 'px;flex-shrink:0;text-align:center;">WIN 端口</span>' +
+                          '<span style="min-width:140px;flex-shrink:0;text-align:center;">WSL 端口</span>' +
                           '<span>设备名称</span>';
         document.body.appendChild(probe);
         var s = probe.querySelectorAll('span');
@@ -518,4 +557,3 @@ function wslNameHeaderMargin() {
     }
     return _wslNameHeaderMargin;
 }
-

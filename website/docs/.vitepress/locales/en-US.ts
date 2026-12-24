@@ -136,6 +136,13 @@ export const enUS: LocaleContent = {
         items: [{ text: 'MCP setup', link: '/en/guide/mcp' }],
       },
       {
+        text: 'Command line (CLI)',
+        items: [
+          { text: 'Overview and instances', link: '/en/guide/cli' },
+          { text: 'Command reference', link: '/en/guide/cli-reference' },
+        ],
+      },
+      {
         text: 'Reference',
         items: [
           { text: 'Themes', link: '/en/guide/theme' },

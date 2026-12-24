@@ -23,7 +23,7 @@ Stopping a distribution runs `wsl --terminate <distro>`. Mapped devices revert t
 
 When the distribution list cannot be read, the panel displays WSL's raw error text and does not generate distribution cards. A background check runs every 2 seconds and pushes status changes to the UI.
 
-The Map to dropdown selects the target distribution; an empty value means no explicit distribution. Starting with usbipd-win 5.3, the distribution is passed as the argument of `--wsl <name>` (that version states that selecting a specific distribution is no longer required). Older usbipd versions automatically receive `--distribution <name>` instead. Mapping is addressed by BUSID and does not depend on COM names that may be stale or duplicated.
+The Map to dropdown selects the target distribution; an empty value means no explicit distribution. Starting with usbipd-win 5.3, the distribution is passed as the argument of `--wsl <name>` (that version states that selecting a specific distribution is no longer required). Older usbipd versions automatically receive `--distribution <name>` instead. Mapping is addressed by the usbipd device id (BUSID) and does not depend on COM names that may be stale or duplicated; the first column of the device table shows the pre-mapping Windows port for identification.
 
 <GuideMedia
   src="/img/guide/wsl-quick.mp4"
@@ -32,12 +32,12 @@ The Map to dropdown selects the target distribution; an empty value means no exp
 
 ## Device list
 
-The table is built from the Connected section of `usbipd list` (starting with usbipd 5.3 the output is split into Connected and Persisted; Persisted contains historical device records and is not shown) and refreshes every 5 seconds; plugging or unplugging a device also triggers an immediate refresh. The port column uses the real COM port of the current Windows device instance, not the possibly stale or duplicated COM suffix in usbipd output.
+The table is built from the Connected section of `usbipd list` (starting with usbipd 5.3 the output is split into Connected and Persisted; Persisted contains historical device records and is not shown) and refreshes every 5 seconds; plugging or unplugging a device also triggers an immediate refresh. The first column, **WIN port**, shows the COM port assigned on Windows before mapping, for example `COM9`. For an unmapped device it uses the real COM port of the current Windows device instance, not the possibly stale or duplicated COM suffix in usbipd output. After mapping, the Windows COM port disappears and the column continues to show the pre-mapping port marked as `COM9（映射前）`; non-COM USB devices show `—` in this column. Windows may reassign the released COM number to another device, so a port marked "映射前" may match the current port of an unmapped device.
 
 | Column | Description |
 |---|---|
-| BUSID | usbipd device id, for example `1-4` |
-| Port | When mapped, the WSL device path such as `/dev/ttyUSB0`; otherwise `—` |
+| WIN port | The COM port assigned on Windows before mapping, for example `COM9`; after mapping it is shown as `COM9（映射前）`. Non-COM devices show `—` |
+| WSL port | When mapped, the WSL device path such as `/dev/ttyUSB0`; otherwise `—` |
 | Device name | USB device name, with VID:PID and serial number below it |
 | State | Green for free; yellow when the port is used by a monitor; red when mapped but the WSL path was not resolved |
 | Auto | Records automatic mapping on plug-in by VID:PID |

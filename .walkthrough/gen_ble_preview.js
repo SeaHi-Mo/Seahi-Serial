@@ -3195,7 +3195,7 @@ try {
   const wslPane = mcpFakeEl('div', { id: 'wsl-pane' });
   const wslMap = mcpFakeEl('input', {
     id: 'wslMap-2-1', type: 'checkbox', 'data-wsl-busid': '2-1',
-    'aria-label': '映射到 WSL：COM7（USB-SERIAL CH340）（busid 2-1）',
+    'aria-label': '映射到 WSL：COM7（USB-SERIAL CH340）',
   });
   wslPane.appendChild(wslMap);
   const wslDeviceList = mcpFakeEl('div', { id: 'main-wslDeviceList' });
@@ -3523,6 +3523,68 @@ try {
   check(/aria-label="' \+ safeMapLabel \+ '"/.test(html) && /aria-label="' \+ safeAutoLabel \+ '"/.test(html)
     && /aria-label="' \+ safeRowLabel \+ '"/.test(html),
     '三个控件都用 aria-label 承载身份（注册表 label 读 title || aria-label）');
+
+  // ---- WSL 设备表：第一列从 BUSID 改为「映射前的 Windows 端口」（列名 WIN 端口，2026-12 用户要求，例：COM9）----
+  check(/WSL_HOST_PORT_COL_WIDTH \+ 'px;flex-shrink:0;text-align:center;">WIN 端口<\/span>/.test(html),
+    'WSL 设备表第一列表头是「WIN 端口」，不再是 BUSID');
+  check(/min-width:140px;text-align:center;">WSL 端口<\/span>/.test(html),
+    '第二列表头改成「WSL 端口」，避免与 Windows 端口重名');
+  check(!/>BUSID<\/span>/.test(html), 'WSL 设备表不再渲染 BUSID 表头或 BUSID 单元格');
+  check(/probe\.innerHTML = '<span style="width:' \+ WSL_HOST_PORT_COL_WIDTH \+ 'px;flex-shrink:0;text-align:center;">WIN 端口<\/span>'/.test(html),
+    '表头测量探针与真实表头共用同一列宽和文案（避免「设备名称」标题错位）');
+  check(/wslDisplayHostPort\(device\)/.test(html)
+    && /wslRememberHostPort\(device\)/.test(extractFunction('toggleWslMapping')),
+    '映射前记住 Windows 端口，设备行显示映射前的值');
+  (function wslHostPortColumnBehaviour() {
+    const listEl = { innerHTML: '' };
+    const xs = {
+      document: { getElementById: (id) => (id === 'main-wslDeviceList' ? listEl : null) },
+      _wslDevices: [], _wslBusy: {}, _wslSelectedBusid: null, _wslAutoMap: {}, _wslPreMapPorts: {}, _wslRunning: true,
+      wslNameHeaderMargin: function() { return 0; },
+      wslDeviceStatus: function() { return { cls: 'free', tip: '' }; },
+      WSL_HOST_PORT_COL_WIDTH: 112,
+    };
+    vm.createContext(xs);
+    vm.runInContext([
+      extractFunction('escapeHtml'),
+      ...['wslHostPortValid', 'wslRememberHostPort', 'wslSyncHostPorts', 'wslDisplayHostPort', 'renderWslDeviceList']
+        .map(extractFunction),
+    ].join('\n'), xs);
+    xs._wslDevices = [
+      { busid: '2-1', port: 'COM9', name: 'USB 串行设备', vidpid: '1A86:7523', hasCom: true, status: 'unmapped' },
+      { busid: '3-4', port: '-', name: 'CP2102', vidpid: '10C4:EA60', hasCom: false, status: 'mapped', wslPath: '/dev/ttyUSB0' },
+    ];
+    xs.wslSyncHostPorts(xs._wslDevices);
+    xs.renderWslDeviceList('main');
+    let out = listEl.innerHTML;
+    check(/>COM9<\/span>/.test(out) && />WIN 端口<\/span>/.test(out) && !/>2-1<\/span>/.test(out),
+      '未映射设备第一列显示 Windows 端口 COM9，不显示 busid 2-1');
+    check(/>WSL 端口<\/span>[\s\S]*?\/dev\/ttyUSB0/.test(out),
+      '已映射设备的第二列显示 WSL 路径');
+    check(xs.wslDisplayHostPort({ busid: '9-9', port: '-', status: 'unmapped', hasCom: false }) === '—',
+      '没有 COM 口的设备第一列显示破折号，不拿 busid 冒充 Windows 端口');
+    // 模拟映射后刷新：Windows 侧 COM 口消失，usbipd 返回的 port 变成 "-"。
+    // 第一列仍须显示映射前的 COM9，而不是变回 busid 或破折号。
+    xs._wslDevices[0].status = 'mapped';
+    xs._wslDevices[0].port = '-';
+    xs._wslDevices[0].wslPath = '/dev/ttyACM1';
+    xs.wslSyncHostPorts(xs._wslDevices);
+    xs.renderWslDeviceList('main');
+    out = listEl.innerHTML;
+    check(/>COM9（映射前）<\/span>[\s\S]*?\/dev\/ttyACM1/.test(out),
+      '映射后 port 被刷新为 "-"，第一列显示「COM9（映射前）」（WSL 路径在第二列）');
+    check(!/>COM9<\/span>[\s\S]*?\/dev\/ttyUSB0/.test(out) && !/>COM9<\/span>[\s\S]*?\/dev\/ttyACM1/.test(out),
+      '未映射设备的当前 COM9 不标「映射前」，已映射行标明「映射前」以区分被复用的 COM 号');
+    check(xs.wslDisplayHostPort(xs._wslDevices[0]) === 'COM9',
+      '映射后的设备仍按映射前 Windows 端口显示');
+    // 取消映射后 Windows 重新枚举出新的 COM 口，第一列应更新为新端口
+    xs._wslDevices[0].status = 'unmapped';
+    xs._wslDevices[0].port = 'COM12';
+    xs.wslSyncHostPorts(xs._wslDevices);
+    xs.renderWslDeviceList('main');
+    check(/>COM12<\/span>/.test(listEl.innerHTML) && !/COM9/.test(listEl.innerHTML),
+      '取消映射后 Windows 重新分配 COM12，第一列更新为当前端口');
+  })();
 
   console.log('\n【MCP 日志中心（S7）】');
 

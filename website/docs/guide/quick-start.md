@@ -56,5 +56,6 @@ SeaHi Serial 是 Windows 上的串口与蓝牙调试工具。这一页完成三�
 - [终端模式](/guide/terminal)：把输出区变成终端
 - [快速指令](/guide/quick-cmds)：按组循环发送指令
 - [MCP 接入](/guide/mcp)：让 AI 客户端连接程序
+- [命令行（seahi）](/guide/cli)：用 PowerShell 或脚本控制窗口实例
 - [蓝牙调试](/guide/ble)
 - [ADB 调试](/guide/adb)
