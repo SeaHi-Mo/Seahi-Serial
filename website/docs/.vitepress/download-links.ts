@@ -6,7 +6,6 @@
  * 所以按版本区分，不能一律拼新名。
  */
 export const REPO = 'https://github.com/SeaHi-Mo/Seahi-Serial'
-export const MIRROR = 'https://ghfast.top/'
 
 /** 第一次产出带 `-x64` / `-x86` 后缀的 Inno 安装包的版本。 */
 const ARCH_AWARE_SINCE = [0, 6, 3] as const
@@ -34,9 +33,12 @@ export function installerFileName(version: string): string | null {
     : `Seahi-Serial-Setup-${v}.exe`
 }
 
-/** 某个版本的安装包直链（走 ghfast.top 镜像）；版本号不合法时返回 null。 */
+/**
+ * 某个版本的安装包直链（直接指向 GitHub Releases）；版本号不合法时返回 null。
+ * 不再套第三方加速镜像：镜像域名一旦失效/解析不到，下载按钮就会整条不可用。
+ */
 export function installerDownloadUrl(version: string): string | null {
   const name = installerFileName(version)
   if (!name) return null
-  return `${MIRROR}${REPO}/releases/download/v${version.trim().replace(/^v/i, '')}/${name}`
+  return `${REPO}/releases/download/v${version.trim().replace(/^v/i, '')}/${name}`
 }

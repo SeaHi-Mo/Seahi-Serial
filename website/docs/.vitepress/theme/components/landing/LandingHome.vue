@@ -14,11 +14,10 @@ const isEn = computed(() => lang.value.toLowerCase().startsWith('en'))
 const REPO = 'https://github.com/SeaHi-Mo/Seahi-Serial'
 const RELEASES = `${REPO}/releases/latest`
 
-/* 下载走国内加速：ghfast.top 代理 GitHub 的发布页 / 安装包（哈希仍以 GitHub 为准） */
-const MIRROR = 'https://ghfast.top/'
 const appVersion = computed(() => String(theme.value.appVersion || '').replace(/^v/, ''))
 const hasVersion = computed(() => /^\d+\.\d+\.\d+$/.test(appVersion.value))
-const downloadPage = computed(() => `${MIRROR}${RELEASES}`)
+/* 下载直接指向 GitHub Releases；不再套第三方加速镜像（ghfast.top 已无法解析） */
+const downloadPage = computed(() => RELEASES)
 
 /* 版本下拉：**当前版本优先**，其后接构建时从 git tag 生成的历史版本。
    ⚠️ 当前版本必须取 `appVersion`（构建时读仓库根 package.json），不能取 RELEASES_LIST[0]：
