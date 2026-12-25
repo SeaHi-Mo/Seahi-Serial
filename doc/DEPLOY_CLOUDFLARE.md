@@ -1,6 +1,6 @@
 # 部署文档站到 Cloudflare Pages
 
-站点地址：`https://www.seahi-serial.c-hi.cn`。
+站点地址：`https://seahi-serial.c-hi.cn`。
 
 **当前流程：Cloudflare Pages 的 Git 集成构建。** 推 `main` → Cloudflare 自己 `npm ci && npm run build` → 部署。
 GitHub Actions 的 `.github/workflows/docs.yml` **只做构建校验**（PR / tag / 手动触发），不再上传产物。
@@ -52,7 +52,7 @@ Git 集成项目上跑 `wrangler pages deploy` 会直接报 *project is a git pr
 （谁后跑谁生效，站点版本会来回跳）。
 
 如果现在还是 Direct Upload 项目，切换步骤：建一个新的 **Connect to Git** 项目（配置同上）→ 绑自定义域
-`www.seahi-serial.c-hi.cn`（先把旧项目/旧 DNS 记录解开）→ 删除旧的 Direct Upload 项目与 `CLOUDFLARE_API_TOKEN` secret。
+`seahi-serial.c-hi.cn`（先把旧项目/旧 DNS 记录解开）→ 删除旧的 Direct Upload 项目与 `CLOUDFLARE_API_TOKEN` secret。
 
 ## 五、发布与检查
 
@@ -60,7 +60,7 @@ Git 集成项目上跑 `wrangler pages deploy` 会直接报 *project is a git pr
 
 发完看这四项：
 
-1. `https://www.seahi-serial.c-hi.cn/` 首页样式正常（样式 404 通常是 `base` 写错）；
+1. `https://seahi-serial.c-hi.cn/` 首页样式正常（样式 404 通常是 `base` 写错）；
 2. `/guide/quick-start` 能直接访问（`cleanUrls: true`，无 `.html` 后缀）；
 3. `/download` 返回 **302** 跳到 GitHub Releases 最新版（`_redirects` 生效）；
 4. 首页版本下拉第一项 = 当前 `package.json` 的版本，下载按钮指向

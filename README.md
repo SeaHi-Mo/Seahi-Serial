@@ -9,7 +9,7 @@
 
 <div align="center">
 
-### 📖 [完整文档 · 截图与录屏](https://www.seahi-serial.c-hi.cn/)
+### 📖 [完整文档 · 截图与录屏](https://seahi-serial.c-hi.cn/)
 
 <sub>www.seahi-serial.c-hi.cn · 本 README 只做入口，详细教程都在文档站</sub>
 
@@ -29,7 +29,7 @@
 
 ## 下载
 
-打开 **[官网首页](https://www.seahi-serial.c-hi.cn/)**，点「下载安装包」即可；按钮旁的版本下拉可以选旧版本。首页暂时打不开时，可直接从 [Releases](https://github.com/SeaHi-Mo/Seahi-Serial/releases) 下载。
+打开 **[官网首页](https://seahi-serial.c-hi.cn/)**，点「下载安装包」即可；按钮旁的版本下拉可以选旧版本。首页暂时打不开时，可直接从 [Releases](https://github.com/SeaHi-Mo/Seahi-Serial/releases) 下载。
 
 > ⚠️ 安装包**暂未做代码签名**，Windows SmartScreen 可能提示「未知发布者」——这是未签名程序的正常提示，不等于病毒。
 > 校验方式见 [代码签名与安装说明](./doc/SIGNING.md)：Release 附带 `SHA256SUMS.txt` 与 cosign keyless 签名（`.sigstore.json`），验签命令见该文档 §4.1。
@@ -46,31 +46,31 @@ seahi --instance <id> nodered open  # 打开 Node-RED 画布
 seahi --instance <id> nodered flow get <flowId>
 ```
 
-使用说明与完整命令参考见文档站：[命令行（seahi）](https://www.seahi-serial.c-hi.cn/guide/cli)、[CLI 命令参考](https://www.seahi-serial.c-hi.cn/guide/cli-reference)。开发进度与测试记录见 [doc/CLI.md](./doc/CLI.md) 与 [CLI_TEST_LOG.md](./doc/CLI_TEST_LOG.md)。
+使用说明与完整命令参考见文档站：[命令行（seahi）](https://seahi-serial.c-hi.cn/guide/cli)、[CLI 命令参考](https://seahi-serial.c-hi.cn/guide/cli-reference)。开发进度与测试记录见 [doc/CLI.md](./doc/CLI.md) 与 [CLI_TEST_LOG.md](./doc/CLI_TEST_LOG.md)。
 界面里的「MCP 服务器」弹窗下方也有「CLI 接入提示词」显示和复制按钮，会带上当前 `seahi.exe` 的完整路径。
 
 ## 文档
 
 | 想做什么 | 看这里 |
 |---|---|
-| 装上、连第一个串口、发第一条命令 | [快速开始](https://www.seahi-serial.c-hi.cn/guide/quick-start) |
-| 多分栏、DTR/RTS、日志与断线重连 | [串口调试](https://www.seahi-serial.c-hi.cn/guide/serial) |
-| 用终端模式跑 shell / TUI | [终端模式](https://www.seahi-serial.c-hi.cn/guide/terminal) |
-| 循环发送、等待回话、挂外部文件 | [快速指令](https://www.seahi-serial.c-hi.cn/guide/quick-cmds) |
-| 把 USB 串口映射进 WSL | [WSL 端口映射](https://www.seahi-serial.c-hi.cn/guide/wsl) |
-| 蓝牙扫描、连接与 GATT 读写 | [蓝牙调试](https://www.seahi-serial.c-hi.cn/guide/ble) |
-| ADB 设备、终端与命令 | [ADB 调试](https://www.seahi-serial.c-hi.cn/guide/adb) |
-| 让 AI 接入并操作本程序 | [MCP 接入](https://www.seahi-serial.c-hi.cn/guide/mcp) · [54 个工具参考](https://www.seahi-serial.c-hi.cn/mcp/tools) |
-| 用命令行或脚本控制窗口实例 | [命令行（seahi）](https://www.seahi-serial.c-hi.cn/guide/cli) · [CLI 命令参考](https://www.seahi-serial.c-hi.cn/guide/cli-reference) |
-| 换主题、常见问题 | [主题](https://www.seahi-serial.c-hi.cn/guide/theme) · [常见问题](https://www.seahi-serial.c-hi.cn/guide/faq) |
+| 装上、连第一个串口、发第一条命令 | [快速开始](https://seahi-serial.c-hi.cn/guide/quick-start) |
+| 多分栏、DTR/RTS、日志与断线重连 | [串口调试](https://seahi-serial.c-hi.cn/guide/serial) |
+| 用终端模式跑 shell / TUI | [终端模式](https://seahi-serial.c-hi.cn/guide/terminal) |
+| 循环发送、等待回话、挂外部文件 | [快速指令](https://seahi-serial.c-hi.cn/guide/quick-cmds) |
+| 把 USB 串口映射进 WSL | [WSL 端口映射](https://seahi-serial.c-hi.cn/guide/wsl) |
+| 蓝牙扫描、连接与 GATT 读写 | [蓝牙调试](https://seahi-serial.c-hi.cn/guide/ble) |
+| ADB 设备、终端与命令 | [ADB 调试](https://seahi-serial.c-hi.cn/guide/adb) |
+| 让 AI 接入并操作本程序 | [MCP 接入](https://seahi-serial.c-hi.cn/guide/mcp) · [54 个工具参考](https://seahi-serial.c-hi.cn/mcp/tools) |
+| 用命令行或脚本控制窗口实例 | [命令行（seahi）](https://seahi-serial.c-hi.cn/guide/cli) · [CLI 命令参考](https://seahi-serial.c-hi.cn/guide/cli-reference) |
+| 换主题、常见问题 | [主题](https://seahi-serial.c-hi.cn/guide/theme) · [常见问题](https://seahi-serial.c-hi.cn/guide/faq) |
 
 ## 开发
 
 依赖、构建、测试、目录结构与提交 PR 的要求都在开发指南里：
 
-- **[开发指南](https://www.seahi-serial.c-hi.cn/dev/)** — 环境依赖、`npm run dev/build`、三套测试、目录结构
-- **[技能（skills）](https://www.seahi-serial.c-hi.cn/dev/skills)** — 仓库 `skills/` 是写给 AI 助手的开发手册，改代码前先让助手读一遍
-- **[提交 PR](https://www.seahi-serial.c-hi.cn/dev/#提交-pr)** — 前提条件与标题 / 描述要求
+- **[开发指南](https://seahi-serial.c-hi.cn/dev/)** — 环境依赖、`npm run dev/build`、三套测试、目录结构
+- **[技能（skills）](https://seahi-serial.c-hi.cn/dev/skills)** — 仓库 `skills/` 是写给 AI 助手的开发手册，改代码前先让助手读一遍
+- **[提交 PR](https://seahi-serial.c-hi.cn/dev/#提交-pr)** — 前提条件与标题 / 描述要求
 
 改代码前请先读 [`AGENTS.md`](./AGENTS.md)：MCP、BLE、窗口几何、终端模式等硬约束都在里面。
 

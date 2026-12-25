@@ -1,6 +1,6 @@
 # 文档站（VitePress）
 
-对应线上地址：`https://www.seahi-serial.c-hi.cn`（Cloudflare Pages 项目 `seahi-serial-docs`）。
+对应线上地址：`https://seahi-serial.c-hi.cn`（Cloudflare Pages 项目 `seahi-serial-docs`）。
 
 ## 本地
 

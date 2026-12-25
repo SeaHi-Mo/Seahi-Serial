@@ -39,7 +39,7 @@ const themeConfig: DefaultTheme.Config & { appVersion: string; changelogLatest: 
 }
 
 export default defineConfig({
-  // 站点挂在 www.seahi-serial.c-hi.cn 根上，不要改成带路径的 base
+  // 站点挂在 seahi-serial.c-hi.cn 根上，不要改成带路径的 base
   base: '/',
   cleanUrls: true,
   lastUpdated: true,
